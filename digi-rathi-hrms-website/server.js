@@ -21,5 +21,19 @@ async function handleRequest(req,res,backend) {
   try{const data=await fs.readFile(file);res.writeHead(200,{'Content-Type':type,'Content-Length':data.length});res.end(req.method==='HEAD'?undefined:data);}catch{reply(404,'File not found.');}
 }
 function createServer(options={}){const cloud=options.provider==='supabase'||options.filename===undefined&&process.env.HRMS_BACKEND==='supabase';const backend=cloud?createSupabaseProxy({...options,mailer:options.mailer||createMailer()}):createBackend(options);const server=http.createServer((req,res)=>handleRequest(req,res,backend).catch(()=>{if(!res.headersSent)res.writeHead(500);res.end('Server error');}));server.on('listening',()=>{if(options.runJobs===true||options.filename===undefined&&options.runJobs!==false)backend.startJobs();});server.on('close',()=>backend.close());return server;}
-if(require.main===module){require('./mailer').loadMailEnvironment();loadSupabaseEnvironment();const port=Number(process.env.PORT||4174),host=process.env.HOST||'127.0.0.1';const server=createServer();server.on('error',e=>{console.error(`Cannot start HRMS preview: ${e.message}`);process.exitCode=1;});server.listen(port,host,()=>console.log(`HRMS frontend: http://${host}:${port}`));}
-module.exports={createServer,handleRequest};
+function startServer() {
+  require('./mailer').loadMailEnvironment();
+  loadSupabaseEnvironment();
+  const port = Number(process.env.PORT || 4174);
+  const host = process.env.HOST || '127.0.0.1';
+  const server = createServer();
+  server.on('error', error => {
+    console.error(`Cannot start HRMS: ${error.message}`);
+    process.exitCode = 1;
+  });
+  return server.listen(port, host, () => console.log(`HRMS frontend: http://${host}:${server.address().port}`));
+}
+
+if (require.main === module) startServer();
+
+module.exports = { createServer, handleRequest, startServer };
