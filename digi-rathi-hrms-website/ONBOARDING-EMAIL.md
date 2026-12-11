@@ -21,6 +21,16 @@ Do not configure `127.0.0.1`, `localhost` or the sample `https://hrms.digirathi.
 
 ## Delivery failures and resending
 
+For a Hostinger deployment, open the Node.js website dashboard and set these values under **Environment variables**. Apply the changes to the running app. [Hostinger’s environment variable guide](https://www.hostinger.com/support/how-to-edit-or-add-environment-variables-after-deployment/)
+
+| Variable | Value |
+| --- | --- |
+| `SMTP_USER` | Gmail or Google Workspace address sending the welcome emails |
+| `SMTP_PASSWORD` | Google app password for that sender, stored only in the private server environment |
+| `HRMS_PUBLIC_URL` | Root HTTPS address employees use to open DRMS |
+
+In the deployed app, check **Settings → Onboarding email**, then find the existing account under **Employees** and select **Resend welcome email**. Use **Refresh delivery** to see whether Gmail accepted it.
+
 An employee is saved even if the email cannot be sent. This avoids losing onboarding details or creating duplicates when a mail service fails. Configure or correct Gmail, then use **Employees → Resend welcome email**. Resend creates a fresh temporary password and revokes the previous temporary password and sessions. Resends are limited to once per minute, with an immediate retry allowed after missing configuration is corrected.
 
 HR Admin can send/resend welcome emails for regular Employees only. Super Admin can onboard HR Admin accounts. An already activated account cannot be reset with the welcome-email action. No welcome email is sent when a user changes their password.
