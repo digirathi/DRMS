@@ -15,10 +15,84 @@
  async function ticket(id){const r=await apiRequest('/api/v1/tickets/'+id),reviewer=D.canAdminister(appState.role,me().id,p(r.requester_id));const comments=r.comments.map(c=>`<li><strong>${e(name(c.actor))}${c.internal?' · Internal note':''}</strong><small>${D.date(E.companyDate(c.created_at))} · ${E.companyTime(c.created_at)}</small><p>${e(c.body)}</p></li>`).join('');U.dialog(r.title,name(r.requester_id)+' · '+r.status,U.details([['Description',r.description],['Category',r.category],['Priority',r.priority],['Assigned to',r.assignee_id?name(r.assignee_id):'Unassigned'],['Resolution',r.resolution||'—']])+`<div class="module-actions">${r.status!=='Closed'?b('Add comment','ticket-comment',id,false,'message-square-plus'):''}${reviewer?b('Update ticket','ticket-update',id,true,'square-pen'):''}</div><h3>Conversation</h3><ol class="module-timeline">${comments||'<li>No comments yet.</li>'}</ol>`);}
  function ticketComment(id){const r=extra().tickets.find(t=>t.id===id),reviewer=D.canAdminister(appState.role,me().id,p(r.requester_id));U.dialog('Add ticket comment',r.title,U.area('Comment','comment','','required minlength="2" maxlength="2000"')+(reviewer?'<label class="hn-check"><input name="internal" type="checkbox">Internal support note</label>':''),async v=>{await call('/api/v1/tickets/'+id+'/comment',{comment:v.comment,internal:v.internal==='on'});await saved('Ticket comment saved.');},'Save comment');}
  function ticketUpdate(id){const r=extra().tickets.find(t=>t.id===id),next={Open:['Open','In progress'],'In progress':['In progress','Resolved'],Resolved:['Resolved','Closed','Open'],Closed:['Closed','Open']};U.dialog('Update support ticket',r.title,`<div class="module-form">${U.select('Status','status',next[r.status],r.status)}${U.employee('Support owner','assigneeId',r.assignee_id||'',employees.filter(p=>p.role!=='Employee'))}${U.area('Reason / resolution','reason','','required minlength="5" maxlength="500"')}</div>`,async v=>{await call('/api/v1/tickets/'+id+'/update',{...v,version:r.version});await saved('Ticket progress saved.');},'Save ticket update');}
- function settings(){const root=document.getElementById('settings');root.querySelector('#sbSettings')?.remove();const c=extra().company,own=extra().directory.find(x=>x.id===me().id);root.insertAdjacentHTML('beforeend',`<div class="hn-stack" id="sbSettings"><section class="ap-card"><div class="lb-title"><div><h3>Profile photo</h3><p>Your photo appears in the employee directory.</p></div>${b('Upload profile image','profile-image','','','image-plus')}</div>${own?avatar(own):''}${note('JPG, PNG or WebP · up to 1 MB. Images are stored in a private Supabase bucket.')}</section>${sa()?`<section class="ap-card"><div class="lb-title"><div><h3>Company identity</h3><p>${e(c.name)}</p></div><div class="module-actions">${b('Edit company','company','','','building-2')}${b('Upload company image','company-image','','','image-plus')}</div></div>${c.logo?`<img class="sb-company-logo" src="${e(c.logo)}" alt="Company image">`:''}${U.details([['Calling number',c.phone||'Not added'],['Address',c.address||'Not added']])}</section>`:''}<section class="ap-card"><div class="lb-title"><div><h3>Weekly days off</h3><p>Sundays are fixed off. Saturday choices apply from their saved effective date.</p></div>${sa()?b('Configure weekends','weekends','','','calendar-days'):''}</div>${table(['Effective from','Saturday rule','Fifth Saturday'],LocalHRMS.data.weekendSchedules.map(s=>[D.date(s.effective),e(({ALL:'Every Saturday off',ODD:'1st and 3rd Saturdays off',EVEN:'2nd and 4th Saturdays off',NONE:'Saturdays working'})[s.pattern]),s.pattern==='ALL'?'Off':['ODD','EVEN'].includes(s.pattern)&&s.fifth?'Off':'Working']))}</section>${holidayCard()}<section class="ap-card"><h3>Backend connection</h3><p class="sb-connected">${U.icon('shield-check')}Supabase connected · Mumbai</p>${note('Attendance, leave, payroll and account records are saved in the protected cloud database. Demo data is separate.')}</section></div>`);}
- function company(){const c=extra().company;U.dialog('Edit company identity','Company details are managed by Super Admin.',`<div class="module-form">${U.field('Company name','name',c.name,'text','required minlength="2" maxlength="100"')}${U.field('Calling number','phone',c.phone,'tel','maxlength="25"')}${U.area('Office address','address',c.address,'maxlength="500"')}${U.area('Audit reason','reason','','required minlength="5" maxlength="500"')}</div>`,async v=>{await call('/api/v1/settings/company',{...v,version:c.version},'PUT');await saved('Company identity saved.');});}
- function image(company=false){U.dialog(company?'Upload company image':'Upload profile image','Choose a JPG, PNG or WebP image up to 1 MB.','<label>Image file<input type="file" name="image" accept="image/jpeg,image/png,image/webp" required></label>',async(v,form)=>{const f=form.elements.image.files[0];D.requireValue(f&&f.size<=1048576&&['image/jpeg','image/png','image/webp'].includes(f.type),'Choose a supported image up to 1 MB.');const encoded=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=()=>reject(Error('The image could not be read.'));reader.readAsDataURL(f);});await call('/api/v1/profile/image',{kind:company?'company':'profile',mime:f.type,base64:encoded});await saved('Image uploaded to private Supabase Storage.');},'Upload image');}
- function weekends(){const s=LocalHRMS.data.weekendSchedules.at(-1);U.dialog('Configure weekly days off','Sundays remain off. Choose the Saturday pattern and when it begins.',`<div class="module-form">${U.select('Saturday pattern','pattern',[['ALL','All Saturdays and Sundays off'],['ODD','1st / 3rd Saturdays and every Sunday off'],['EVEN','2nd / 4th Saturdays and every Sunday off'],['NONE','Only Sundays off']],s.pattern)}${U.dateField('Effective from (first day of month)','effective',E.companyDate().slice(0,7)+'-01')}${U.area('Audit reason','reason','','required minlength="5" maxlength="500"')}</div><label class="hn-check"><input name="fifth" type="checkbox" ${s.fifth?'checked':''}>Fifth Saturday off (alternate patterns only)</label>`,async v=>{await call('/api/v1/settings/weekends',{...v,fifth:v.fifth==='on',version:extra().weekendVersion},'PUT');await saved('Weekend schedule saved.');},'Save weekend schedule');}
+ const companyData=()=>live()?extra().company:LocalHRMS.data.identity.company;
+ function identityCards(){
+  const owner=p(me().id),c=companyData();
+  return `<div class="sa-identity">
+    <section class="ap-card">
+      <h3>Super Admin profile</h3>
+      <div class="sa-summary">${avatar(owner)}
+        <div><strong>${e(owner.name)}</strong><p>${e(owner.email)}</p><p>${e(owner.phone||'No phone number')}</p></div>
+      </div>
+      <div class="module-actions">${b('Edit profile','profile','',true,'user-pen')}${b(owner.avatar?'Change photo':'Add photo','profile-image','',false,'image-plus')}</div>
+    </section>
+    <section class="ap-card">
+      <h3>Company details</h3>
+      <div class="sa-summary">
+        ${c.logo?'<img class="sa-logo" alt="" src="'+e(c.logo)+'">':'<span class="sa-logo">'+U.icon('building-2')+'</span>'}
+        <div><strong>${e(c.name||'Add your company')}</strong><p>${e(c.phone||'No company phone')}</p><p>${e(c.address||'No office address')}</p></div>
+      </div>
+      <div class="module-actions">${b(c.name?'Edit company':'Add company','company','',true,'building-2')}${b(c.logo?'Change logo':'Add logo','company-image','',false,'image-plus')}</div>
+    </section>
+  </div>`;
+ }
+ function profile(){
+  const owner=p(me().id);
+  U.dialog('Edit Super Admin profile','Your full name appears on the dashboard and in employee records.',
+    `<div class="module-form">${U.field('Full name','name',owner.name,'text','required minlength="2" maxlength="100" autocomplete="name"')}
+    ${U.field('Phone number','phone',owner.phone||'','tel','maxlength="25" autocomplete="tel"')}</div>`,
+    async v=>{
+      await call('/api/v1/settings/profile',{...v,version:owner.version},'PUT');
+      await saved('Profile saved.');
+    },'Save profile');
+ }
+ function settings(){const root=document.getElementById('settings');root.querySelector('#sbSettings')?.remove();const own=extra().directory.find(x=>x.id===me().id);root.insertAdjacentHTML('beforeend',`<div class="hn-stack" id="sbSettings">${sa()?'':`<section class="ap-card"><div class="lb-title"><div><h3>Profile photo</h3><p>Your photo appears in the employee directory.</p></div>${b('Upload profile image','profile-image','','','image-plus')}</div>${own?avatar(own):''}${note('JPG, PNG or WebP · up to 1 MB. Images are stored in a private Supabase bucket.')}</section>`}${weekendCard()}${holidayCard()}<section class="ap-card"><h3>Backend connection</h3><p class="sb-connected">${U.icon('shield-check')}Supabase connected · Mumbai</p>${note('Attendance, leave, payroll and account records are saved in the protected cloud database. Demo data is separate.')}</section></div>`);}
+ function company(){const c=companyData();U.dialog('Edit company identity','Company details are managed by Super Admin.',`<div class="module-form">${U.field('Company name','name',c.name,'text','required minlength="2" maxlength="100"')}${U.field('Calling number','phone',c.phone,'tel','maxlength="25"')}${U.area('Office address','address',c.address,'maxlength="500"')}${U.area('Audit reason','reason','','required minlength="5" maxlength="500"')}</div>`,async v=>{await call('/api/v1/settings/company',{...v,version:c.version},'PUT');await saved('Company identity saved.');});}
+ function image(company=false){U.dialog(company?'Upload company image':'Upload profile image','Choose a JPG, PNG or WebP image up to 1 MB.','<label>Image file<input type="file" name="image" accept="image/jpeg,image/png,image/webp" required></label>',async(v,form)=>{const f=form.elements.image.files[0];D.requireValue(f&&f.size<=1048576&&['image/jpeg','image/png','image/webp'].includes(f.type),'Choose a supported image up to 1 MB.');const encoded=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=()=>reject(Error('The image could not be read.'));reader.readAsDataURL(f);});await call('/api/v1/profile/image',{kind:company?'company':'profile',mime:f.type,base64:encoded});await saved('Image saved.');},'Upload image');}
+ const saturdayRules=[['ALL','Every Saturday off'],['ODD','1st and 3rd Saturdays off'],['EVEN','2nd and 4th Saturdays off'],['NONE','Saturdays working']];
+ const ruleFor=month=>LocalHRMS.data.weekendSchedules.filter(s=>s.effective<=month+'-01').at(-1);
+ const alternating=pattern=>['ODD','EVEN'].includes(pattern);
+ function weekendCard(){
+  const current=ruleFor(E.companyDate().slice(0,7));
+  return `<section class="ap-card">
+    <header class="lb-title"><div><h3>Weekly days off</h3><p>Sundays are always off. Each rule applies until the next one starts.</p></div>
+      ${sa()?b('Configure weekends','weekends','','','calendar-days'):''}
+    </header>
+    ${table(['Effective from','Saturday rule','Fifth Saturday'],LocalHRMS.data.weekendSchedules.map(s=>[
+      D.date(s.effective)+(s===current?' <strong>· Current</strong>':''),
+      saturdayRules.find(([id])=>id===s.pattern)?.[1]||'—',
+      s.pattern==='ALL'||alternating(s.pattern)&&s.fifth?'Off':'Working'
+    ]))}
+  </section>`;
+ }
+ function weekends(){
+  const month=E.companyDate().slice(0,7),version=live()?extra().weekendVersion:LocalHRMS.data.weekendVersion;
+  U.dialog('Configure weekly days off','Choose a month to load its rule. Saving replaces the rule for that month. Sundays stay off.',
+    `<div class="module-form">
+      ${U.field('Effective month','month',month,'month','required min="'+month+'"')}
+      ${U.select('Saturday rule','pattern',saturdayRules,ruleFor(month).pattern)}
+      <label class="hn-check wide"><input type="checkbox" name="fifth">Fifth Saturday off</label>
+      ${U.area('Audit reason','reason','','required minlength="5" maxlength="500"')}
+    </div>`,async v=>{
+      await call('/api/v1/settings/weekends',{effective:v.month+'-01',pattern:v.pattern,fifth:v.fifth==='on',reason:v.reason,version},'PUT');
+      await saved('Weekend schedule saved.');
+    },'Save weekend schedule');
+  const fields=document.querySelector('#moduleDialog form').elements;
+  function syncFifth(){
+    fields.fifth.disabled=!alternating(fields.pattern.value);
+    if(fields.fifth.disabled)fields.fifth.checked=fields.pattern.value==='ALL';
+  }
+  function loadRule(){
+    const rule=ruleFor(fields.month.value);
+    if(!rule)return;
+    fields.pattern.value=rule.pattern;
+    fields.fifth.checked=rule.fifth;
+    syncFifth();
+  }
+  fields.month.addEventListener('change',loadRule);
+  fields.pattern.addEventListener('change',syncFifth);
+  loadRule();
+ }
  const companyHolidays=()=>LocalHRMS.data.extra?.holidays||LocalHRMS.data.holidays||[];
  function holidayCard(){
   const list=companyHolidays();
@@ -30,7 +104,7 @@
  function localSettings(){
   const root=document.getElementById('settings');
   root.querySelector('#sbCalendar')?.remove();
-  root.insertAdjacentHTML('beforeend','<div id="sbCalendar" class="hn-stack">'+holidayCard()+'</div>');
+  root.insertAdjacentHTML('beforeend','<div id="sbCalendar" class="hn-stack">'+weekendCard()+holidayCard()+'</div>');
  }
  function holiday(id,remove=false){
   const old=id?companyHolidays().find(h=>h.id===id):null;
@@ -73,12 +147,18 @@
   const [head,rows]=reportRows(kind);
   U.csvDownload(kind+'-'+report.year+'-'+String(report.month).padStart(2,'0')+'.csv',[head,...rows]);
  }
- const actions={refresh:async()=>{await LocalHRMS.reload();renderAll();showToast('Cloud records refreshed.');},'asset-new':assetNew,asset,'ticket-new':ticketNew,ticket,'ticket-comment':ticketComment,'ticket-update':ticketUpdate,company,'profile-image':()=>image(false),'company-image':()=>image(true),weekends,holiday,'holiday-edit':id=>holiday(id),'holiday-remove':id=>holiday(id,true),'structure-new':()=>structure(),structure,'structure-assign':structureAssign,'bank-new':bankNew,'bank-view':bankView,'bank-review':bankReview,'report-export':exportReport};
- document.addEventListener('click',async ev=>{const target=ev.target.closest('[data-sb-action]');if(!target||(!live()&&!(signedIn()&&['report-export','holiday','holiday-edit','holiday-remove'].includes(target.dataset.sbAction))))return;target.disabled=true;try{await actions[target.dataset.sbAction]?.(target.dataset.id);}catch(err){showToast(err.message,'danger');}finally{target.disabled=false;}});
+ const actions={profile,refresh:async()=>{await LocalHRMS.reload();renderAll();showToast('Cloud records refreshed.');},'asset-new':assetNew,asset,'ticket-new':ticketNew,ticket,'ticket-comment':ticketComment,'ticket-update':ticketUpdate,company,'profile-image':()=>image(false),'company-image':()=>image(true),weekends,holiday,'holiday-edit':id=>holiday(id),'holiday-remove':id=>holiday(id,true),'structure-new':()=>structure(),structure,'structure-assign':structureAssign,'bank-new':bankNew,'bank-view':bankView,'bank-review':bankReview,'report-export':exportReport};
+ document.addEventListener('click',async ev=>{const target=ev.target.closest('[data-sb-action]');if(!target||(!live()&&!(signedIn()&&(sa()&&['profile','profile-image','company','company-image','weekends'].includes(target.dataset.sbAction)||['report-export','holiday','holiday-edit','holiday-remove'].includes(target.dataset.sbAction)))))return;target.disabled=true;try{await actions[target.dataset.sbAction]?.(target.dataset.id);}catch(err){showToast(err.message,'danger');}finally{target.disabled=false;}});
  document.addEventListener('input',ev=>{if(!live())return;if(ev.target.id==='sbDirectorySearch'||ev.target.id==='sbAssetSearch'){const input=ev.target;if(input.id==='sbDirectorySearch'){directorySearch=input.value;directory();}else{assetSearch=input.value;assets();}document.getElementById(input.id).replaceWith(input);input.focus();refreshIcons();}});
  document.addEventListener('change',ev=>{if(live()&&ev.target.name==='sbTicketStatus'){ticketStatus=ev.target.value;tickets();refreshIcons();}});
  document.addEventListener('submit',async ev=>{if(ev.target.id!=='sbReportForm'||!signedIn())return;ev.preventDefault();const v=Object.fromEntries(new FormData(ev.target));try{report=await apiRequest('/api/v1/reports?year='+Number(v.year)+'&month='+Number(v.month));reports();refreshIcons();}catch(err){showToast(err.message,'danger');}});
  for(const [key,fn] of Object.entries({renderDirectory:directory,renderAssets:assets,renderTickets:tickets,renderReports:reports})){const old=window[key];window[key]=(...v)=>live()?fn():old?.(...v);}
- function render(){if(!signedIn())return;const map=live()?{directory,assets,tickets,reports,settings,payroll}:{reports,settings:localSettings};map[appState.activeView]?.();refreshIcons();}
+ function render(){if(!signedIn())return;const map=live()?{directory,assets,tickets,reports,settings,payroll}:{reports,settings:localSettings};map[appState.activeView]?.();
+  if(sa()&&appState.activeView==='settings'){
+    const root=document.getElementById('settings');
+    root.querySelector('.sa-identity')?.remove();
+    root.insertAdjacentHTML('afterbegin',identityCards());
+  }
+  refreshIcons();}
  const oldAll=window.renderAll,oldView=window.setView;window.renderAll=function(...v){oldAll.apply(this,v);render();};window.setView=function(...v){oldView.apply(this,v);render();};
 })();

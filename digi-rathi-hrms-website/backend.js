@@ -13,6 +13,9 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
   if(filename!==':memory:')fs.mkdirSync(path.dirname(filename),{recursive:true});
   const db=new DatabaseSync(filename);db.exec(`PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;
     CREATE TABLE IF NOT EXISTS employees(id TEXT PRIMARY KEY,name TEXT NOT NULL,email TEXT UNIQUE NOT NULL,role TEXT NOT NULL CHECK(role IN ('SUPER_ADMIN','HR_ADMIN','EMPLOYEE')),department TEXT NOT NULL,designation TEXT NOT NULL,shift TEXT NOT NULL,monthly_gross REAL NOT NULL DEFAULT 0 CHECK(monthly_gross>=0),active INTEGER NOT NULL DEFAULT 1,version INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE IF NOT EXISTS local_company(id INTEGER PRIMARY KEY,name TEXT DEFAULT '',phone TEXT DEFAULT '',address TEXT DEFAULT '',version INTEGER DEFAULT 1);
+    INSERT OR IGNORE INTO local_company(id) VALUES(1);
+    CREATE TABLE IF NOT EXISTS local_images(owner TEXT PRIMARY KEY, image TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS accounts(employee_id TEXT PRIMARY KEY REFERENCES employees(id),salt TEXT NOT NULL,password_hash TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY,employee_id TEXT NOT NULL REFERENCES employees(id),csrf TEXT NOT NULL,expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS invitations(token_hash TEXT PRIMARY KEY,employee_id TEXT NOT NULL REFERENCES employees(id),expires INTEGER NOT NULL,used INTEGER NOT NULL DEFAULT 0);
@@ -36,7 +39,7 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
   const audit=(actor,action,target,detail)=>run('INSERT INTO audit(actor,action,target,detail,at) VALUES(?,?,?,?,?)',actor||null,action,target,JSON.stringify(detail),new Date(now()).toISOString());
   const policyAt=(day=date())=>{const row=get("SELECT * FROM policies WHERE kind='late' AND effective<=? ORDER BY effective DESC,id DESC LIMIT 1",day);return row?{...JSON.parse(row.payload),version:row.id,effective:row.effective}:{...P.defaults,version:0,effective:monthStart()};};
   const office=()=>{const r=get("SELECT * FROM policies WHERE kind='office' ORDER BY id DESC LIMIT 1");return r?{...JSON.parse(r.payload),version:r.id}:{requireGps:false,requireIp:false,lat:0,lng:0,radiusMeters:150,maxAccuracyMeters:100,ips:[],version:0};};
-  const weekend=()=>{const r=get("SELECT * FROM policies WHERE kind='weekend' ORDER BY id DESC LIMIT 1");return r?JSON.parse(r.payload):[{effective:'2000-01-01',pattern:'ALL',fifth:false}];};
+  const weekend=()=>{const r=get("SELECT * FROM policies WHERE kind='weekend' ORDER BY id DESC LIMIT 1");return r?D.weekendTimeline(JSON.parse(r.payload)):[{effective:'2000-01-01',pattern:'ALL',fifth:false}];};
   const employee=r=>({id:r.id,backendId:r.id,name:r.name,fullName:r.name,employeeId:r.id,employeeCode:r.id,email:r.email,dept:r.department,department:r.department,designation:r.designation,phone:r.phone,probationUntil:r.probation_until,noticeStart:r.notice_start,noticeEnd:r.notice_end,role:D.accessRole(r.role),shift:r.shift,status:r.active?'Active':'Inactive',monthlyGross:r.monthly_gross,version:r.version,attendance:'Not Started',accountState:get('SELECT must_change_password FROM accounts WHERE employee_id=?',r.id)?.must_change_password?'PASSWORD_SETUP':get('SELECT employee_id FROM accounts WHERE employee_id=?',r.id)?'ACTIVE':'INVITED',mailDelivery:get('SELECT status,attempted_at,sent_at,error_code FROM onboarding_mail WHERE employee_id=?',r.id)||null});
   const safeEmployee=(r,actor)=>{const p=employee(r);if(r.independent_reviewer_id===actor.id||r.id===actor.id)p.independentReviewerId=r.independent_reviewer_id||null;if(actor.role==='EMPLOYEE'&&actor.id!==r.id)delete p.monthlyGross;return p;};
   const permissions=r=>['ATTENDANCE_READ_SELF','ATTENDANCE_CLOCK','LEAVE_APPLY',...(r==='EMPLOYEE'?[]:['EMPLOYEE_READ','ATTENDANCE_READ_ALL','PAYROLL_READ','REPORT_EXPORT']),...(r==='SUPER_ADMIN'?['SETTINGS_UPDATE','EMPLOYEE_CREATE']:[])];
@@ -66,7 +69,7 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
   const mayManage=(actor,target)=>check(target&&D.canAdminister(actor.role,actor.id,{id:target.id,role:target.role}),'Only Super Admin can manage administrator records. You cannot review your own correction.',403);
   function startSession(res,actor,req){const t=token(),pending=me(actor).mustChangePassword,seconds=pending?900:28800;run('DELETE FROM sessions WHERE expires<=?',now());run('INSERT INTO sessions VALUES(?,?,?,?)',hash(t),actor.id,token(),now()+seconds*1000);const publicUrl=mailer.publicOrigin?new URL(mailer.publicOrigin):null,secure=req?.socket.encrypted||publicUrl?.protocol==='https:'&&req?.headers.host===publicUrl.host;res.setHeader('Set-Cookie',`dr_session=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}${secure?'; Secure':''}`);return me(actor);}
   function values(v){const name=String(v.name||'').trim(),email=String(v.email||'').trim().toLowerCase(),shift=String(v.shift||'09:00 AM - 06:00 PM').trim(),role=v.role||'EMPLOYEE',gross=Number(v.monthlyGross||0);check(name.length>=2&&name.length<=100,'Enter a name with 2–100 characters.');check(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)&&email.length<=254,'Enter a valid email.');check(['HR_ADMIN','EMPLOYEE'].includes(role),'Choose HR Admin or Employee access.');const times=shift.match(/\d{1,2}:\d{2}(?:\s*[AP]M)?/gi);check(times?.length===2&&times.every(x=>P.time(x)!==null)&&P.time(times[0])!==P.time(times[1]),'Enter a valid shift, for example 09:00 AM - 06:00 PM.');check(Number.isFinite(gross)&&gross>=0&&gross<=10000000,'Enter a valid monthly gross salary.');return {name,email,shift,role,gross,department:String(v.department||'General').trim().slice(0,100),designation:String(v.designation||'Employee').trim().slice(0,100)};}
-  async function body(req){check((req.headers['content-type']||'').split(';')[0]==='application/json','Send JSON data.',415);let text='',size=0;req.setEncoding('utf8');for await(const chunk of req){size+=Buffer.byteLength(chunk);text+=chunk;check(size<=(req.url==='/api/v1/employees/onboard'?11400000:32768),'Request too large.',413);}try{return JSON.parse(text||'{}');}catch{error(400,'Invalid JSON.');}}
+  async function body(req){check((req.headers['content-type']||'').split(';')[0]==='application/json','Send JSON data.',415);let text='',size=0;req.setEncoding('utf8');for await(const chunk of req){size+=Buffer.byteLength(chunk);text+=chunk;check(size<=(req.url==='/api/v1/employees/onboard'?11400000:req.url==='/api/v1/profile/image'?1500000:32768),'Request too large.',413);}try{return JSON.parse(text||'{}');}catch{error(400,'Invalid JSON.');}}
   async function handle(req,res){
     const url=new URL(req.url,'http://local'),route=url.pathname,method=req.method,ip=String(req.socket.remoteAddress||'').replace(/^::ffff:/,'');
     const reply=(code,data)=>{res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
@@ -105,8 +108,51 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
       if(route==='/api/v1/settings/email-status'&&method==='GET'){admin(a);return reply(200,mailer.status());}
       if(route==='/api/v1/local/bootstrap'&&method==='GET'){
         const staff=all('SELECT * FROM employees ORDER BY name').filter(r=>a.role!=='EMPLOYEE'||r.id===a.id),records=all(a.role==='EMPLOYEE'?'SELECT * FROM attendance WHERE employee_id=? ORDER BY date DESC':'SELECT * FROM attendance ORDER BY date DESC',...(a.role==='EMPLOYEE'?[a.id]:[]));
-        const latest=get("SELECT * FROM policies WHERE kind='late' ORDER BY id DESC LIMIT 1");return reply(200,{hr:hr.bootstrap(a),holidays:holidays(),emailStatus:a.role==='EMPLOYEE'?{configured:mailer.status().configured}:mailer.status(),employees:staff.map(r=>safeEmployee(r,a)),policy:policyAt(),policyRevision:latest?.id||0,editablePolicy:latest?{...JSON.parse(latest.payload),effective:latest.effective,version:latest.id}:policyAt(),office:office(),weekendSchedules:weekend(),records:[...records.map(record),...hr.bootstrap(a).absences.map(r=>({id:'leave-'+r.request_id+'-'+r.date,employeeId:r.employee_id,date:r.date,status:'ON_LEAVE',clockIn:'',clockOut:'',mode:'LEAVE',verification:'APPROVED_LEAVE'}))],observedIp:ip,corrections:all(a.role==='EMPLOYEE'?'SELECT * FROM corrections WHERE employee_id=? ORDER BY created_at DESC':'SELECT * FROM corrections ORDER BY created_at DESC',...(a.role==='EMPLOYEE'?[a.id]:[])).map(r=>({...r,original:JSON.parse(r.original),proposed:JSON.parse(r.proposed)}))});
+        const latest=get("SELECT * FROM policies WHERE kind='late' ORDER BY id DESC LIMIT 1");return reply(200,{hr:hr.bootstrap(a),identity:a.role==='SUPER_ADMIN'?{
+          company:{...get('SELECT * FROM local_company WHERE id=1'),logo:get("SELECT image FROM local_images WHERE owner='company'")?.image},
+          avatar:get('SELECT image FROM local_images WHERE owner=?','profile:'+a.id)?.image
+        }:undefined,holidays:holidays(),emailStatus:a.role==='EMPLOYEE'?{configured:mailer.status().configured}:mailer.status(),employees:staff.map(r=>safeEmployee(r,a)),policy:policyAt(),policyRevision:latest?.id||0,editablePolicy:latest?{...JSON.parse(latest.payload),effective:latest.effective,version:latest.id}:policyAt(),office:office(),weekendSchedules:weekend(),weekendVersion:get("SELECT id FROM policies WHERE kind='weekend' ORDER BY id DESC LIMIT 1")?.id||0,records:[...records.map(record),...hr.bootstrap(a).absences.map(r=>({id:'leave-'+r.request_id+'-'+r.date,employeeId:r.employee_id,date:r.date,status:'ON_LEAVE',clockIn:'',clockOut:'',mode:'LEAVE',verification:'APPROVED_LEAVE'}))],observedIp:ip,corrections:all(a.role==='EMPLOYEE'?'SELECT * FROM corrections WHERE employee_id=? ORDER BY created_at DESC':'SELECT * FROM corrections ORDER BY created_at DESC',...(a.role==='EMPLOYEE'?[a.id]:[])).map(r=>({...r,original:JSON.parse(r.original),proposed:JSON.parse(r.proposed)}))});
       }
+    if(route==='/api/v1/settings/profile'&&method==='PUT'){
+      superAdmin(a);
+      const v=await body(req),name=String(v.name||'').trim().replace(/\s+/g,' '),phone=String(v.phone||'').trim();
+      check(name.length>=2&&name.length<=100,'Enter a name between 2 and 100 characters.');
+      check(!phone||/^[+0-9() .-]{5,25}$/.test(phone),'Check the phone number.');
+      tx(()=>{
+        const owner=get('SELECT version FROM employees WHERE id=?',a.id);
+        check(owner.version===Number(v.version),'Profile changed. Refresh before saving.',409);
+        run('UPDATE employees SET name=?,phone=?,version=version+1 WHERE id=?',name,phone,a.id);
+        audit(a.id,'PROFILE_UPDATED',a.id,{});
+      });
+      reply(200,{success:true});return true;
+    }
+    if(route==='/api/v1/settings/company'&&method==='PUT'){
+      superAdmin(a);
+      const v=await body(req),name=String(v.name||'').trim(),phone=String(v.phone||'').trim(),address=String(v.address||'').trim(),reason=D.reason(v.reason);
+      check(name.length>=2&&name.length<=100&&phone.length<=25&&address.length<=500,'Check the company details.');
+      tx(()=>{
+        check(get('SELECT version FROM local_company WHERE id=1').version===Number(v.version),'Company settings changed. Refresh before saving.',409);
+        run('UPDATE local_company SET name=?,phone=?,address=?,version=version+1 WHERE id=1',name,phone,address);
+        audit(a.id,'COMPANY_SETTINGS_CHANGED','company',{name,reason});
+      });
+      return reply(200,{success:true});
+    }
+    if(route==='/api/v1/profile/image'&&method==='POST'){
+      superAdmin(a);
+      const {kind,mime,base64}=await body(req),company=kind==='company';
+      check((company||kind==='profile')&&typeof base64==='string','Choose a profile or company image.');
+      const bytes=Buffer.from(base64,'base64');
+      check(bytes.length<=1048576,'Image must be up to 1 MB.');
+      const valid=mime==='image/jpeg'&&bytes[0]===255&&bytes[1]===216 ||
+        mime==='image/png'&&bytes.subarray(0,8).toString('hex')==='89504e470d0a1a0a' ||
+        mime==='image/webp'&&bytes.subarray(0,4).toString()==='RIFF'&&bytes.subarray(8,12).toString()==='WEBP';
+      check(valid,'Choose a valid JPG, PNG or WebP image.');
+      tx(()=>{
+        run('INSERT OR REPLACE INTO local_images(owner,image) VALUES(?,?)',company?'company':'profile:'+a.id,'data:'+mime+';base64,'+bytes.toString('base64'));
+        audit(a.id,company?'COMPANY_IMAGE_CHANGED':'PROFILE_IMAGE_CHANGED',company?'company':a.id,{});
+      });
+      return reply(200,{success:true});
+    }
     if(route==='/api/v1/settings/independent-reviewer'&&method==='PUT'){
       superAdmin(a);
       const v=await body(req),reviewerId=v.reviewerId||null,reason=D.reason(v.reason);
@@ -232,6 +278,22 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
           if(r)run("UPDATE attendance SET check_in=?,check_out=?,mode=?,verification='MANUALLY_CORRECTED',version=version+1 WHERE id=?",inside,outside,p.workMode,r.id);else run('INSERT INTO attendance(id,employee_id,date,check_in,check_out,mode,verification,shift) VALUES(?,?,?,?,?,?,?,?)',crypto.randomUUID(),c.employee_id,c.date,inside,outside,p.workMode,'MANUALLY_CORRECTED',person.shift);
         }run('UPDATE corrections SET status=?,decision_note=?,version=version+1 WHERE id=?',v.decision,note,c.id);audit(a.id,'CORRECTION_'+v.decision,c.id,{note});});return reply(200,{success:true});
       }
+  if(route==='/api/v1/settings/weekends'&&method==='PUT'){
+    superAdmin(a);
+    const v=await body(req),effective=D.isoDate(v.effective),reason=D.reason(v.reason);
+    check(effective&&effective.endsWith('-01')&&effective>=monthStart(),'Choose the first day of the current or a future month.');
+    check(['ALL','ODD','EVEN','NONE'].includes(v.pattern),'Choose a valid Saturday schedule.');
+    const rule={effective,pattern:v.pattern,fifth:['ODD','EVEN'].includes(v.pattern)&&v.fifth===true};
+    tx(()=>{
+      const old=get("SELECT * FROM policies WHERE kind='weekend' ORDER BY id DESC LIMIT 1");
+      check(Number(old?.id||0)===Number(v.version),'Weekend settings changed. Refresh before saving.',409);
+      const schedules=old?JSON.parse(old.payload):[{effective:'2000-01-01',pattern:'ALL',fifth:false}];
+      const timeline=D.weekendTimeline([...schedules,rule]);
+      run("INSERT INTO policies(kind,effective,payload) VALUES('weekend',?,?)",effective,JSON.stringify(timeline));
+      audit(a.id,'WEEKEND_SCHEDULE_CHANGED','company',{...rule,reason});
+    });
+    return reply(200,{success:true});
+  }
   const holiday=route.match(/^\/api\/v1\/settings\/holidays(?:\/([^/]+))?$/);
   if(holiday&&(!holiday[1]&&method==='POST'||holiday[1]&&['PUT','DELETE'].includes(method))){
     superAdmin(a);
@@ -248,7 +310,7 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
       }else{
         const day=D.isoDate(v.date),name=String(v.name||'').trim();
         check(name.length>=2&&name.length<=100,'Enter a holiday name with 2–100 characters.');
-        check(day&&(method==='PUT'||day>=today()),'Choose a valid holiday date. New holidays must be today or later.');
+        check(day&&(method==='PUT'||day>=date()),'Choose a valid holiday date. New holidays must be today or later.');
         check(!(get('SELECT id FROM holidays WHERE date=? AND id<>?',day,id)),'A holiday is already saved on that date.',409);
         if(old)run('UPDATE holidays SET name=?,date=?,version=version+1 WHERE id=?',name,day,id);
         else run('INSERT INTO holidays(id,date,name) VALUES(?,?,?)',id,day,name);

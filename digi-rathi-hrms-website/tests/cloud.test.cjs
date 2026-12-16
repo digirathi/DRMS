@@ -11,3 +11,53 @@ test('cloud password recovery queues only encrypted single-use links and revokes
 test('cloud annual quotas require explicit assignment, paid reservations restore correctly and profile image type validation cannot be bypassed',async()=>{const h=await harness();try{const sa=await h.setup(),emp=await(await h.add(sa,'quota@example.test')).activate();let data=(await sa.call('/api/v1/local/bootstrap')).body,p=data.hr.leaveTypes.find(t=>t.id==='annual');assert.equal((await sa.call('/api/admin/leave/policies','PUT',{...p,leavesAllowedPerYear:12,reason:'Annual quota reviewed'})).status,200);data=(await sa.call('/api/v1/local/bootstrap')).body;p=data.hr.leaveTypes.find(t=>t.id==='annual');assert.equal((await sa.call('/api/admin/leave/assign','POST',{typeId:p.id,policyVersion:p.version,year:2026,employeeIds:[emp.id],expectedVersions:{[emp.id]:0},reason:'Annual entitlement assignment'})).status,200);const r=await emp.client.call('/api/v1/leave/requests','POST',{typeId:'annual',startDate:'21/10/2026',endDate:'21/10/2026',dayType:'FULL',reason:'Personal leave request'});assert.equal(r.status,201);data=(await sa.call('/api/v1/local/bootstrap')).body;assert.equal(data.hr.balances[0].available,11);assert.equal((await sa.call('/api/v1/leave/requests/'+r.body.id+'/decision','POST',{version:1,decision:'REJECTED',reason:'Dates need rescheduling'})).status,200);data=(await sa.call('/api/v1/local/bootstrap')).body;assert.equal(data.hr.balances[0].available,12);assert.equal((await emp.client.call('/api/v1/profile/image','POST',{kind:'company',mime:'image/png',base64:'aGVsbG8='})).status,403);assert.equal((await emp.client.call('/api/v1/profile/image','POST',{kind:'profile',mime:'image/png',base64:'aGVsbG8='})).status,400);const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j5eQAAAAASUVORK5CYII=';assert.equal((await emp.client.call('/api/v1/profile/image','POST',{kind:'profile',mime:'image/png',base64:png})).status,200);}finally{await h.close();}});
 
 test('cloud payroll snapshots preserve company and component amounts and refuse outdated drafts',async()=>{const h=await harness();try{const sa=await h.setup(),emp=await(await h.add(sa,'structure@example.test')).activate();const company=(await sa.call('/api/v1/local/bootstrap')).body.extra.company;assert.equal((await sa.call('/api/v1/settings/company','PUT',{name:'QA Company',address:'QA address',phone:'',version:company.version,reason:'Company details checked'})).status,200);const structure=await sa.call('/api/v1/payroll/structures','POST',{name:'Standard',basicPct:50,hraPct:30,specialPct:20,description:'Standard salary',reason:'Structure reviewed'});assert.equal(structure.status,201,JSON.stringify(structure.body));let data=(await sa.call('/api/v1/local/bootstrap')).body,person=data.employees.find(p=>p.id===emp.id);assert.equal((await sa.call('/api/v1/payroll/structure-assignment','POST',{employeeId:emp.id,structureId:structure.body.id,version:person.version,reason:'Assigned salary structure'})).status,200);const draft=await sa.call('/api/v1/salary-slips/draft','POST',{employeeId:emp.id,year:2026,month:9,attendanceReviewed:true,reviewedStatutory:true});assert.equal(draft.status,201,JSON.stringify(draft.body));assert.equal(draft.body.snapshot.companyName,'QA Company');assert.deepEqual(draft.body.snapshot.components,[['Basic',15500],['HRA',9300],['Special allowance',6200]]);data=(await sa.call('/api/v1/local/bootstrap')).body;const saved=data.extra.structures[0];assert.equal((await sa.call('/api/v1/payroll/structures','POST',{id:saved.id,version:saved.version,name:saved.name,basicPct:60,hraPct:20,specialPct:20,reason:'Revised salary components'})).status,201);assert.equal((await sa.call('/api/v1/salary-slips/'+draft.body.id+'/finalize','POST',{version:1})).status,409);}finally{await h.close();}});
+
+test('Super Admin identity persists and rejects stale or unauthorized edits',async()=>{
+ const h=await harness();
+ try{
+  const sa=await h.setup();
+  const employee=(await(await h.add(sa,'profile@example.test')).activate()).client;
+  const read=async()=>(await sa.call('/api/v1/local/bootstrap')).body;
+  const data=await read(),owner=data.employees.find(p=>p.role==='Super Admin');
+  const path='/api/v1/settings/profile',values={name:'Asha Patel',phone:'9876543210',version:owner.version};
+  assert.equal((await employee.call(path,'PUT',values)).status,403);
+  assert.equal((await sa.call(path,'PUT',values)).status,200);
+  assert.equal((await sa.call(path,'PUT',values)).status,409);
+  const company={version:(data.extra||data.identity).company.version,name:'Example Ltd',phone:'12345678',address:'Mumbai',reason:'Initial setup'};
+  assert.equal((await sa.call('/api/v1/settings/company','PUT',company)).status,200);
+  const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j5eQAAAAASUVORK5CYII=';
+  assert.equal((await sa.call('/api/v1/profile/image','POST',{kind:'profile',mime:'image/png',base64:png})).status,200);
+  const fresh=await read(),person=fresh.employees.find(p=>p.id===owner.id);
+  assert.equal(person.name,values.name);
+  assert.equal(person.phone,values.phone);
+  assert.equal((fresh.extra||fresh.identity).company.name,company.name);
+  if(fresh.identity)assert.equal(fresh.identity.avatar,'data:image/png;base64,'+png);
+ }finally{await h.close();}
+});
+
+test('Settings calendar saves holidays and replaces weekend rules without losing future months',async()=>{
+ const h=await harness();
+ try{
+  const sa=await h.setup();
+  const read=async()=>(await sa.call('/api/v1/local/bootstrap')).body;
+  const reason='Calendar review',holidays='/api/v1/settings/holidays',weekends='/api/v1/settings/weekends';
+  const holiday={name:'Company day',date:'10/03/2099',reason};
+  assert.equal((await sa.call(holidays,'POST',holiday)).status,201);
+  const snapshot=await read(),saved=(snapshot.extra||snapshot).holidays.find(h=>h.date==='2099-03-10');
+  const path=holidays+'/'+saved.id;
+  assert.equal((await sa.call(path,'PUT',{...holiday,name:'Founders day',version:saved.version})).status,200);
+  assert.equal((await sa.call(path,'DELETE',{reason,version:saved.version+1})).status,200);
+  const submit=async(effective,pattern,version)=>sa.call(weekends,'PUT',{effective,pattern,fifth:true,version,reason});
+  const version=data=>(data.extra||data).weekendVersion;
+  assert.equal((await submit('2099-03-01','ODD',version(snapshot))).status,200);
+  assert.equal((await submit('2099-03-01','EVEN',version(snapshot))).status,409);
+  assert.equal((await submit('2099-06-01','NONE',version(await read()))).status,200);
+  assert.equal((await submit('2099-03-01','EVEN',version(await read()))).status,200);
+  const fresh=await read();
+  assert.equal((fresh.extra||fresh).holidays.length,0);
+  assert.deepEqual(fresh.weekendSchedules.slice(1),[
+    {effective:'2099-03-01',pattern:'EVEN',fifth:true},
+    {effective:'2099-06-01',pattern:'NONE',fifth:false}
+  ]);
+ }finally{await h.close();}
+});

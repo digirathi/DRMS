@@ -33,3 +33,53 @@ test('changed attendance prevents stale salary finalization; unresolved correcti
 test('salary deductions use saved full/half leave dates, not a later policy rewrite',async()=>{const h=await harness(':memory:',{now:()=>Date.parse('2026-10-20T04:30:00Z')});try{const sa=await setup(h),emp=await add(h,sa,'lwppay@example.test');for(const [day,type] of [['21/10/2026','FULL'],['22/10/2026','FIRST_HALF']]){const r=await emp.client.call('/api/v1/leave/requests','POST',{typeId:'unpaid',startDate:day,endDate:day,dayType:type,reason:'Personal leave application'});assert.equal(r.status,201);assert.equal((await sa.call('/api/v1/leave/requests/'+r.body.id+'/decision','POST',{version:1,decision:'APPROVED',reason:'Leave dates verified'})).status,200);}const p=(await sa.call('/api/v1/local/bootstrap')).body.hr.leaveTypes.find(t=>t.id==='unpaid');assert.equal((await sa.call('/api/admin/leave/policies','PUT',{...p,weekendsBetweenLeave:'CONSIDERED',reason:'New policy for future requests'})).status,200);const r=await sa.call('/api/v1/salary-slips/draft','POST',{employeeId:emp.id,year:2026,month:10});assert.equal(r.status,201,JSON.stringify(r.body));assert.equal(r.body.snapshot.lwpDays,1.5);assert.equal(r.body.snapshot.lwpDeduction,1500);assert.equal(r.body.snapshot.net,29500);}finally{await h.close();}});
 
 test('saved requests and queued emails survive a database reopen without creating duplicate events',async()=>{const dir=fs.mkdtempSync(path.join(os.tmpdir(),'drms-notification-persistence-')),filename=path.join(dir,'records.sqlite'),options={now:()=>Date.parse('2026-10-20T04:30:00Z')};let h=await harness(filename,options);try{let sa=await setup(h);const emp=await add(h,sa,'persistleave@example.test');const applied=await emp.client.call('/api/v1/leave/requests','POST',{typeId:'unpaid',startDate:'21/10/2026',endDate:'21/10/2026',dayType:'FULL',reason:'Personal appointment'});assert.equal(applied.status,201);const cookie=sa.cookie;await h.close();h=await harness(filename,options);sa=h.client();sa.cookie=cookie;await sa.csrfLoad();const data=(await sa.call('/api/v1/local/bootstrap')).body.hr;assert.equal(data.requests[0].id,applied.body.id);assert.equal(data.emails.length,2);const draft=await sa.call('/api/v1/salary-slips/draft','POST',{employeeId:emp.id,year:2026,month:10,attendanceReviewed:true,reviewedStatutory:true});assert.equal(draft.status,201);assert.equal(draft.body.snapshot.unresolved,1);assert.equal((await sa.call('/api/v1/salary-slips/'+draft.body.id+'/finalize','POST',{version:1})).status,409);}finally{await h.close();assert.equal(path.dirname(path.resolve(dir)),path.resolve(os.tmpdir()));fs.rmSync(dir,{recursive:true,force:true});}});
+
+test('Super Admin identity persists and rejects stale or unauthorized edits',async()=>{
+ const h=await harness();
+ try{
+  const sa=await setup(h);
+  const employee=(await add(h,sa,'profile@example.test')).client;
+  const read=async()=>(await sa.call('/api/v1/local/bootstrap')).body;
+  const data=await read(),owner=data.employees.find(p=>p.role==='Super Admin');
+  const path='/api/v1/settings/profile',values={name:'Asha Patel',phone:'9876543210',version:owner.version};
+  assert.equal((await employee.call(path,'PUT',values)).status,403);
+  assert.equal((await sa.call(path,'PUT',values)).status,200);
+  assert.equal((await sa.call(path,'PUT',values)).status,409);
+  const company={version:(data.extra||data.identity).company.version,name:'Example Ltd',phone:'12345678',address:'Mumbai',reason:'Initial setup'};
+  assert.equal((await sa.call('/api/v1/settings/company','PUT',company)).status,200);
+  const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j5eQAAAAASUVORK5CYII=';
+  assert.equal((await sa.call('/api/v1/profile/image','POST',{kind:'profile',mime:'image/png',base64:png})).status,200);
+  const fresh=await read(),person=fresh.employees.find(p=>p.id===owner.id);
+  assert.equal(person.name,values.name);
+  assert.equal(person.phone,values.phone);
+  assert.equal((fresh.extra||fresh.identity).company.name,company.name);
+  if(fresh.identity)assert.equal(fresh.identity.avatar,'data:image/png;base64,'+png);
+ }finally{await h.close();}
+});
+
+test('Settings calendar saves holidays and replaces weekend rules without losing future months',async()=>{
+ const h=await harness();
+ try{
+  const sa=await setup(h);
+  const read=async()=>(await sa.call('/api/v1/local/bootstrap')).body;
+  const reason='Calendar review',holidays='/api/v1/settings/holidays',weekends='/api/v1/settings/weekends';
+  const holiday={name:'Company day',date:'10/03/2099',reason};
+  assert.equal((await sa.call(holidays,'POST',holiday)).status,201);
+  const snapshot=await read(),saved=(snapshot.extra||snapshot).holidays.find(h=>h.date==='2099-03-10');
+  const path=holidays+'/'+saved.id;
+  assert.equal((await sa.call(path,'PUT',{...holiday,name:'Founders day',version:saved.version})).status,200);
+  assert.equal((await sa.call(path,'DELETE',{reason,version:saved.version+1})).status,200);
+  const submit=async(effective,pattern,version)=>sa.call(weekends,'PUT',{effective,pattern,fifth:true,version,reason});
+  const version=data=>(data.extra||data).weekendVersion;
+  assert.equal((await submit('2099-03-01','ODD',version(snapshot))).status,200);
+  assert.equal((await submit('2099-03-01','EVEN',version(snapshot))).status,409);
+  assert.equal((await submit('2099-06-01','NONE',version(await read()))).status,200);
+  assert.equal((await submit('2099-03-01','EVEN',version(await read()))).status,200);
+  const fresh=await read();
+  assert.equal((fresh.extra||fresh).holidays.length,0);
+  assert.deepEqual(fresh.weekendSchedules.slice(1),[
+    {effective:'2099-03-01',pattern:'EVEN',fifth:true},
+    {effective:'2099-06-01',pattern:'NONE',fifth:false}
+  ]);
+ }finally{await h.close();}
+});

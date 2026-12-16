@@ -11,7 +11,13 @@
   async function reload(){
     const id=me().id;const loaded=await apiRequest('/api/v1/local/bootstrap');if(appState.backendUser&&me().id!==id)throw Error('The signed-in account changed. Refresh this page.');data=loaded;window.LocalHRMS.data=data;
     for(const c of data.corrections)if(c.status==='PENDING_REVIEW')data.records.filter(r=>r.employeeId===c.employee_id&&r.date===c.date).forEach(r=>r.correctionStatus='PENDING_REVIEW');
-    employees.splice(0,employees.length,...data.employees);appState.currentEmployee=employees.find(x=>x.id===appState.backendUser.employeeCode);appState.attendanceHistory=data.records;appState.attendanceLatePolicy=data.policy;appState.officeSettings=data.office;appState.weekendSchedules=data.weekendSchedules;
+    employees.splice(0,employees.length,...data.employees);appState.currentEmployee=employees.find(x=>x.id===appState.backendUser.employeeCode);
+    if(appState.currentEmployee){
+      appState.backendUser.displayName=appState.currentEmployee.name;
+      appState.currentEmployee.avatar=data.extra?.directory?.find(p=>p.id===id)?.avatar||data.identity?.avatar||'';
+      window.updateProfile?.();
+    }
+    appState.attendanceHistory=data.records;appState.attendanceLatePolicy=data.policy;appState.officeSettings=data.office;appState.weekendSchedules=data.weekendSchedules;
     // Never carry sample leave, notifications or company values into a real session.
     leaveStore.requests=data.hr?.requests||[];leaveStore.leaveTypes=data.hr?.leaveTypes||[];leaveStore.holidays=data.extra?.holidays||data.holidays||[];leaveStore.balances=data.hr?.balances||[];notifications.splice(0,notifications.length);appState.companySettings=null;appState.departments=[];
     applyAttendanceState(await apiRequest('/api/v1/attendance/today'));preview=null;
@@ -150,9 +156,12 @@
     document.getElementById('dashboard').innerHTML=`
       <div class="employee-workspace lb-stack${superAdmin?' sa-dashboard':''}">
         <header class="lb-title">
-          <div><span class="ew-eyebrow">${cloud?'DigiRathi HRMS':'Local HRMS'} · ${e(appState.role)}</span>
-            <h2>Hello, ${e(user.name.split(' ')[0])}</h2>
-            <p>${D.date(E.companyDate())} · ${superAdmin?'Company overview · India time':cloud?'Records are saved in Supabase.':'Attendance is saved in your local database.'}</p>
+          <div>${superAdmin?`<div class="sa-greeting">
+              ${person()?.avatar?'<img alt="" src="'+e(person().avatar)+'">':''}
+              <h2>Hello, ${e(user.name)}</h2><span class="sa-role">Super Admin</span>
+            </div>`:`<span class="ew-eyebrow">${cloud?'DigiRathi HRMS':'Local HRMS'} · ${e(appState.role)}</span>
+            <h2>Hello, ${e(user.name.split(' ')[0])}</h2>`}
+            <p>${D.date(E.companyDate())} · ${superAdmin?e(data.extra?.company?.name||data.identity?.company?.name||'Company overview')+' · India time':cloud?'Records are saved in Supabase.':'Attendance is saved in your local database.'}</p>
           </div>${button('Refresh records','refresh',false,'','refresh-cw')}
         </header>
         ${superAdmin?adminOverview():''}
@@ -310,17 +319,23 @@
   function payroll(){if(!live())return;const root=document.getElementById('payroll');if(!admin()){root.innerHTML=message('My payroll','Your monthly gross salary is '+cash(person()?.monthlyGross)+'. Published salary slips, detailed structures and bank records need the payroll backend integration.');return;}
     root.innerHTML=`<header class="lb-title"><div><h2>Attendance deduction preview</h2><p>Read-only draft estimate using saved attendance and the policy for this cycle.</p></div></header><section class="ap-card"><form id="lbPayrollPreview" class="lb-controls"><label>Month<select name="month">${Array.from({length:12},(_,i)=>`<option value="${i+1}" ${payMonth===i+1?'selected':''}>${new Date(2026,i,1).toLocaleDateString('en-GB',{month:'long'})}</option>`).join('')}</select></label><label>Year<input name="year" type="number" min="2020" max="2100" value="${payYear}"></label><button class="primary-button" type="submit">${U.icon('calculator')}Calculate preview</button></form><p class="lb-notice">Calendar-day formula: monthly gross ÷ calendar days × late loss-of-pay days. This preview does not finalize payroll, calculate taxes, publish salary slips or make payments.</p>${preview?table(['Employee','Monthly gross','Confirmed late days','Late loss-of-pay days','Late deduction'],preview.items.map(p=>[e(p.name),cash(p.monthlyGross),p.lateDays,p.deductionDays,cash(p.lateDeduction)])):U.empty('Choose a cycle to calculate saved attendance deductions.')}</section>`;
   }
+  const eligibleReviewers=()=>employees.filter(p=>p.role==='HR Admin'&&p.status==='Active'&&p.accountState==='ACTIVE');
   function reviewerSettings(){
     const owner=person();
     if(appState.role!=='Super Admin'||!owner)return '';
-    const reviewer=employees.find(p=>p.id===owner.independentReviewerId);
+    const eligible=eligibleReviewers(),reviewer=eligible.find(p=>p.id===owner.independentReviewerId);
+    const status=reviewer?'Current reviewer · '+e(reviewer.name):owner.independentReviewerId?'The assigned reviewer is no longer eligible.':'No reviewer assigned.';
     return `<section class="ap-card"><div class="lb-title"><div><h3>Independent review</h3>
       <p>Assign an HR Admin to review your own leave, attendance corrections, bank changes, and prepared salary slips. Company administration stays with Super Admin.</p>
-      <p>${reviewer?'Current reviewer · '+e(reviewer.name):'No reviewer assigned'}</p></div>
-      ${button('Choose HR reviewer','independent-reviewer',false,'','clipboard-check')}</div></section>`;
+      <p>${status}</p>
+      ${eligible.length?'':'<p>Choose an active HR Admin who has completed first sign-in. You can manage access in Employee accounts.</p>'}</div>
+      <div class="module-actions">
+        ${eligible.length?'':button('Employee accounts','employees',false,'','users')}
+        ${eligible.length||owner.independentReviewerId?button(eligible.length?'Choose HR reviewer':'Remove reviewer','independent-reviewer',false,'','clipboard-check'):''}
+      </div></div></section>`;
   }
   function chooseReviewer(){
-    const owner=person(),eligible=employees.filter(p=>p.role==='HR Admin'&&p.status==='Active'&&p.accountState==='ACTIVE');
+    const owner=person(),eligible=eligibleReviewers();
     const choices=[['','No reviewer'],...eligible.map(p=>[p.id,p.name])];
     U.dialog('Choose an HR reviewer','The reviewer keeps HR Admin access. This assignment applies to your own requests.',U.select('HR reviewer','reviewerId',choices,owner.independentReviewerId||'')+
       U.area('Audit reason','reason','','required minlength="5" maxlength="500"'),async v=>{
@@ -328,7 +343,7 @@
       await reload();U.finish(v.reviewerId?'Independent HR reviewer saved.':'Independent HR reviewer removed.');renderAll();
     },'Save reviewer');
   }
-  function settings(){if(!live())return;document.getElementById('settings').innerHTML=message('Account & attendance settings','You are signed in as '+me().name+' ('+appState.role+'). Attendance policy and office verification are managed on the Attendance page by Super Admin.')+(admin()?`<section class="ap-card"><h3>Onboarding email</h3><p class="lb-notice">${data.emailStatus?.configured?'Gmail settings are present. Check delivery under Employee accounts.':'Set up Gmail on the HRMS server, then resend welcome emails from Employee accounts.'}</p>${mailConfigurationIssues(data.emailStatus)}${U.details([['Sender',data.emailStatus?.sender||'Not configured'],['Employee website',data.emailStatus?.websiteUrl||'Not configured']])}</section>`:'')+`<section class="ap-card"><div class="module-actions">${button('Open attendance settings','attendance-settings',true,'','sliders-horizontal')}${button('Change login ID & password','credentials',false,'','key-round')}${button('Sign out','logout',false,'','log-out')}</div></section>`+reviewerSettings();}
+  function settings(){if(!live())return;document.getElementById('settings').innerHTML=(appState.role==='Super Admin'?'':message('Account & attendance settings','You are signed in as '+me().name+' ('+appState.role+'). Attendance policy and office verification are managed on the Attendance page by Super Admin.'))+(admin()?`<section class="ap-card"><h3>Onboarding email</h3><p class="lb-notice">${data.emailStatus?.configured?'Gmail settings are present. Check delivery under Employee accounts.':'Set up Gmail on the HRMS server, then resend welcome emails from Employee accounts.'}</p>${mailConfigurationIssues(data.emailStatus)}${U.details([['Sender',data.emailStatus?.sender||'Not configured'],['Employee website',data.emailStatus?.websiteUrl||'Not configured']])}</section>`:'')+`<section class="ap-card sa-access"><h3>Account & attendance</h3><div class="module-actions">${button('Open attendance settings','attendance-settings',true,'','sliders-horizontal')}${button('Change login ID & password','credentials',false,'','key-round')}${button('Sign out','logout',false,'','log-out')}</div></section>`+reviewerSettings();}
   async function punch(mode){const body={mode};if(mode==='OFFICE'&&data.office.requireGps){const p=await requestCurrentPosition();body.position={latitude:p.coords.latitude,longitude:p.coords.longitude,accuracy:p.coords.accuracy,timestamp:p.timestamp};}await apiRequest('/api/v1/attendance/'+(mode==='OUT'?'clock-out':'clock-in'),{method:'POST',body:JSON.stringify(body)});await reload();showToast(mode==='OUT'?'Clock-out saved.':'Clock-in saved.');}
   function correction(row){U.dialog('Request attendance correction','Submit your own times for review. You cannot approve your own request.',`<div class="module-form">${U.dateField('Date','date',row?.date||E.companyDate())}${U.field('Clock-in (24-hour)','clockIn',row?.clockIn||'','time','required')}${U.field('Clock-out (24-hour)','clockOut',row?.clockOut||'','time','required')}<label class="hn-check"><input type="checkbox" name="clockOutNextDay" ${row?.nextDay?'checked':''}> Clock-out is on the next day</label>${U.select('Work mode','workMode',[['OFFICE','WFO'],['WFH','WFH']],row?.mode==='WFH'?'WFH':'OFFICE')}${U.area('Reason','reason','','required minlength="5" maxlength="500"')}</div>`,async v=>{await apiRequest('/api/v1/attendance/corrections',{method:'POST',body:JSON.stringify({...v,clockOutNextDay:v.clockOutNextDay==='on'?true:undefined})});await reload();U.finish('Correction request sent for review.');attendanceDestination='requests';renderAll();},'Send correction request');}
   function review(id){const c=data.corrections.find(c=>c.id===id);if(!c)throw Error('Reload this request.');U.dialog('Review attendance correction',employees.find(p=>p.id===c.employee_id)?.name||c.employee_id,U.details([['Date',D.date(c.date)],['Recorded',E.companyTime(c.original.checkInAt)+' – '+E.companyTime(c.original.checkOutAt)],['Requested',c.proposed.clockIn+' – '+c.proposed.clockOut+(c.proposed.clockOutNextDay?' (next day)':'')],['Reason',c.reason]])+U.select('Decision','decision',[['APPROVED','Approve correction'],['REJECTED','Reject correction']])+U.area('Review reason','note','','required minlength="5" maxlength="500"'),async v=>{await apiRequest('/api/v1/attendance/corrections/'+id+'/decision',{method:'POST',body:JSON.stringify({...v,version:c.version})});await reload();U.finish('Correction '+v.decision.toLowerCase()+'.');renderAll();},'Save decision');}
@@ -477,7 +492,14 @@
     draw(0);
   }
 
-  function credentials(){const user=appState.backendUser;U.dialog('Login ID & password','Changes apply to your own account. Other sessions will be signed out.',`<div class="module-form">${U.field('Login ID','loginId',user.loginId||'','text','minlength="3" maxlength="64" autocomplete="username"')}<label>Current password<input name="currentPassword" type="password" required autocomplete="current-password" maxlength="128"></label><label>New password (optional)<input name="newPassword" type="password" minlength="12" maxlength="128" autocomplete="new-password"></label><label>Confirm new password<input name="confirm" type="password" minlength="12" maxlength="128" autocomplete="new-password"></label><p class="lb-notice">Leave both new-password fields blank to change only your login ID. Your contact email and employee record stay linked to this account.</p></div>`,async v=>{if(v.newPassword)D.requireValue(v.newPassword===v.confirm,'Passwords do not match.');const user=await apiRequest('/api/v1/auth/credentials',{method:'PUT',body:JSON.stringify(v)});await hydrateAuthenticatedApp(user);showToast('Login details updated. Other sessions have been signed out.');},'Save login details');addPasswordEyes(document.getElementById('moduleDialog'));}
+  function credentials(){const user=appState.backendUser;U.dialog('Login ID & password','Changes apply to your own account. Other sessions will be signed out.',`<div class="module-form">${U.field('Login ID','loginId',user.loginId||'','text','minlength="3" maxlength="64" autocomplete="username"')}<label>Current password<input name="currentPassword" type="password" required autocomplete="current-password" maxlength="128"></label><label>New password (optional)<input name="newPassword" type="password" minlength="12" maxlength="128" autocomplete="new-password"></label><label>Confirm new password<input name="confirm" type="password" minlength="12" maxlength="128" autocomplete="new-password"></label><p class="lb-notice">Leave both new-password fields blank to change only your login ID. Your contact email and employee record stay linked to this account.</p></div>`,async v=>{if(v.newPassword||v.confirm)D.requireValue(v.newPassword===v.confirm,'Passwords do not match.');const user=await apiRequest('/api/v1/auth/credentials',{method:'PUT',body:JSON.stringify(v)});document.getElementById('moduleDialog').close();
+    try{
+      await hydrateAuthenticatedApp(user);
+      setView('settings');
+      showToast('Login details updated. Other sessions have been signed out.');
+    }catch{
+      location.reload();
+    }},'Save login details');addPasswordEyes(document.getElementById('moduleDialog'));}
   const actions={'onboarding-record':viewOnboarding,credentials,'open-leave':()=>setView('leave'),'open-payroll':()=>setView('payroll'),'edit-employee':editEmployee,offboard:id=>accountAccess(id,'OFFBOARD'),reactivate:id=>accountAccess(id,'REACTIVATE'),'independent-reviewer':chooseReviewer,refresh:async()=>{await reload();showToast('Records refreshed.');},'in-office':()=>punch('OFFICE'),'in-wfh':()=>punch('WFH'),out:()=>punch('OUT'),correction,review,onboard,invite:async id=>{const r=await apiRequest('/api/v1/employees/'+id+'/welcome-email',{method:'POST',body:'{}',signal:AbortSignal.timeout(30000)});await reload();emailResult(r.emailDelivery,employees.find(p=>p.id===id));},'attendance-settings':()=>{attendanceDestination='policy';setView('attendance');},attendance:()=>{attendanceDestination='records';setView('attendance');},employees:()=>setView('employees'),logout:async()=>{await apiRequest('/api/v1/auth/logout',{method:'POST',body:'{}'});location.reload();}};
   document.addEventListener('click',event=>{const b=event.target.closest('[data-local-action]');if(!b)return;run(()=>actions[b.dataset.localAction]?.(b.dataset.id));});
   document.addEventListener('submit',event=>{if(event.target.id!=='lbPayrollPreview')return;event.preventDefault();const v=Object.fromEntries(new FormData(event.target));payMonth=Number(v.month);payYear=Number(v.year);run(payrollPreview);});

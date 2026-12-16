@@ -11,7 +11,22 @@ export function createExtensions({db,now,check,tx,audit,person,nativeAuth}){
  async function bootstrap(a){const staff=await all('SELECT id,name,designation,department,phone,avatar_path,role FROM employees WHERE active=1 ORDER BY name'),company=await get('SELECT * FROM company_settings WHERE id=1');const directory=await Promise.all(staff.map(async p=>({id:p.id,name:p.name,designation:p.designation,department:p.department,phone:p.phone,avatar:await nativeAuth.signedImage('employee-avatars',p.avatar_path)})));company.logo=await nativeAuth.signedImage('company-branding',company.logo_path);const tickets=[];for(const t of await all('SELECT * FROM tickets ORDER BY updated_at DESC'))if(await canTicket(a,t))tickets.push(t);const bankRequests=[];for(const b of await all('SELECT id,employee_id,masked,status,reason,decision_note,version,created_at FROM bank_requests ORDER BY created_at DESC'))if(b.employee_id===a.id||(b.status==='PENDING'?D.canReview(a.role,a.id,await person(b.employee_id)):D.canAdminister(a.role,a.id,await person(b.employee_id))))bankRequests.push(b);return {directory,company,weekendVersion:(await get("SELECT id FROM policies WHERE kind='weekend' ORDER BY id DESC LIMIT 1"))?.id||0,holidays:await all('SELECT * FROM holidays ORDER BY date'),assets:await all(a.role==='EMPLOYEE'?'SELECT * FROM assets WHERE employee_id=? ORDER BY name':'SELECT * FROM assets ORDER BY name',...(a.role==='EMPLOYEE'?[a.id]:[])),tickets,bankRequests,bank:await get('SELECT masked,version,updated_at FROM bank_accounts WHERE employee_id=?',a.id)||null,structures:a.role==='SUPER_ADMIN'?await all('SELECT * FROM salary_structures ORDER BY name'):await all('SELECT s.* FROM salary_structures s JOIN employees e ON e.structure_id=s.id WHERE e.id=?',a.id),ownStructure:await get('SELECT s.* FROM salary_structures s JOIN employees e ON e.structure_id=s.id WHERE e.id=?',a.id)||null};}
  async function handle({route,method,url,a,body,reply}){
   if(route==='/api/v1/settings/company'&&method==='PUT'){sa(a);const v=await body(),name=required(v.name,'company name'),phone=String(v.phone||'').trim().slice(0,25),address=String(v.address||'').trim().slice(0,500),reason=D.reason(v.reason);await tx(async()=>{const old=await get('SELECT * FROM company_settings WHERE id=1');check(old.version===Number(v.version),'Company settings changed. Refresh before saving.',409);await run('UPDATE company_settings SET name=?,phone=?,address=?,version=version+1 WHERE id=1',name,phone,address);await audit(a.id,'COMPANY_SETTINGS_CHANGED','company',{name,reason});});reply(200,{success:true,message:'Company settings saved.'});return true;}
-  if(route==='/api/v1/settings/weekends'&&method==='PUT'){sa(a);const v=await body(),effective=D.isoDate(v.effective),reason=D.reason(v.reason);check(effective&&effective.endsWith('-01')&&effective>=today().slice(0,7)+'-01','Choose the first day of the current or a future month.');check(['ALL','ODD','EVEN','NONE'].includes(v.pattern),'Choose a valid Saturday schedule.');await tx(async()=>{const old=await get("SELECT * FROM policies WHERE kind='weekend' ORDER BY id DESC LIMIT 1");check((old?.id||0)===Number(v.version),'Weekend settings changed. Refresh before saving.',409);const schedules=old?JSON.parse(old.payload):[{effective:'2000-01-01',pattern:'ALL',fifth:false}];schedules.push({effective,pattern:v.pattern,fifth:v.fifth===true});await run("INSERT INTO policies(kind,effective,payload) VALUES('weekend',?,?)",effective,JSON.stringify(schedules));await audit(a.id,'WEEKEND_SCHEDULE_CHANGED','company',{effective,pattern:v.pattern,fifth:v.fifth===true,reason});});reply(200,{success:true});return true;}
+  if(route==='/api/v1/settings/weekends'&&method==='PUT'){
+    sa(a);
+    const v=await body(),effective=D.isoDate(v.effective),reason=D.reason(v.reason);
+    check(effective&&effective.endsWith('-01')&&effective>=(today().slice(0,7)+'-01'),'Choose the first day of the current or a future month.');
+    check(['ALL','ODD','EVEN','NONE'].includes(v.pattern),'Choose a valid Saturday schedule.');
+    const rule={effective,pattern:v.pattern,fifth:['ODD','EVEN'].includes(v.pattern)&&v.fifth===true};
+    await tx(async()=>{
+      const old=await get("SELECT * FROM policies WHERE kind='weekend' ORDER BY id DESC LIMIT 1");
+      check(Number(old?.id||0)===Number(v.version),'Weekend settings changed. Refresh before saving.',409);
+      const schedules=old?JSON.parse(old.payload):[{effective:'2000-01-01',pattern:'ALL',fifth:false}];
+      const timeline=D.weekendTimeline([...schedules,rule]);
+      await run("INSERT INTO policies(kind,effective,payload) VALUES('weekend',?,?)",effective,JSON.stringify(timeline));
+      await audit(a.id,'WEEKEND_SCHEDULE_CHANGED','company',{...rule,reason});
+    });
+    reply(200,{success:true});return true;
+  }
   const holiday=route.match(/^\/api\/v1\/settings\/holidays(?:\/([^/]+))?$/);
   if(holiday&&(!holiday[1]&&method==='POST'||holiday[1]&&['PUT','DELETE'].includes(method))){
     sa(a);
@@ -38,6 +53,19 @@ export function createExtensions({db,now,check,tx,audit,person,nativeAuth}){
     return true;
   }
   if(route==='/api/v1/profile/image'&&method==='POST'){const v=await body(),company=v.kind==='company';if(company)sa(a);const mime=String(v.mime||''),encoded=String(v.base64||'');check(['image/jpeg','image/png','image/webp'].includes(mime)&&encoded.length>0&&encoded.length<=1400000,'Use a JPG, PNG or WebP image up to 1 MB.');const bytes=Buffer.from(encoded,'base64');check(bytes.length>0&&bytes.length<=1048576,'Image must be up to 1 MB.');const valid=mime==='image/jpeg'?bytes[0]===255&&bytes[1]===216:mime==='image/png'?bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])):bytes.subarray(0,4).toString()==='RIFF'&&bytes.subarray(8,12).toString()==='WEBP';check(valid,'The image content does not match its file type.');const bucket=company?'company-branding':'employee-avatars',path=(company?'company':a.id)+'/'+crypto.randomUUID()+'.'+mime.split('/')[1];await nativeAuth.uploadImage(bucket,path,bytes,mime);await tx(async()=>{if(company)await run('UPDATE company_settings SET logo_path=?,version=version+1 WHERE id=1',path);else await run('UPDATE employees SET avatar_path=?,version=version+1 WHERE id=?',path,a.id);await audit(a.id,company?'COMPANY_IMAGE_CHANGED':'PROFILE_IMAGE_CHANGED',company?'company':a.id,{});});reply(200,{success:true});return true;}
+    if(route==='/api/v1/settings/profile'&&method==='PUT'){
+      sa(a);
+      const v=await body(),name=String(v.name||'').trim().replace(/\s+/g,' '),phone=String(v.phone||'').trim();
+      check(name.length>=2&&name.length<=100,'Enter a name between 2 and 100 characters.');
+      check(!phone||/^[+0-9() .-]{5,25}$/.test(phone),'Check the phone number.');
+      await tx(async()=>{
+        const owner=await get('SELECT version FROM employees WHERE id=?',a.id);
+        check(owner.version===Number(v.version),'Profile changed. Refresh before saving.',409);
+        await run('UPDATE employees SET name=?,phone=?,version=version+1 WHERE id=?',name,phone,a.id);
+        await audit(a.id,'PROFILE_UPDATED',a.id,{});
+      });
+      reply(200,{success:true});return true;
+    }
     if(route==='/api/v1/settings/independent-reviewer'&&method==='PUT'){
       sa(a);
       const v=await body(),reviewerId=v.reviewerId||null,reason=D.reason(v.reason);

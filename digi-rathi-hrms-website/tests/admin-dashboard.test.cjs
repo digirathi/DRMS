@@ -13,13 +13,13 @@ function fixture(){
     hr:{absences:[],requests:[],slips:[]},policy:P.defaults,weekendSchedules:[]
   };
 }
-async function dashboard(data,role='Super Admin',time='19:00'){
+async function dashboard(data,role='Super Admin',time='19:00',view='renderDashboard'){
   const root={};
   const now=Date.parse(today+'T'+time+':00+05:30');
   const context={
     Date:class extends Date {static now(){return now;}},
     HRDomain:D,AttendancePolicy:P,EmployeeDomain:{...E,companyDate:(v=now)=>E.companyDate(v)},
-    HRWorkspaceUI:{icon:()=>'',metrics:JSON.stringify},escapeHtml:v=>String(v).replaceAll('<','&lt;'),
+    HRWorkspaceUI:{icon:()=>'',details:()=>'',metrics:JSON.stringify},escapeHtml:v=>String(v).replaceAll('<','&lt;'),
     document:{addEventListener(){},getElementById:()=>root},setInterval(){},
     appState:{role,backendUser:{employeeCode:'SA'}},currentUser:()=>({id:'SA',name:'Test Admin'}),
     employees:[],leaveStore:{},notifications:[],applyAttendanceState(){},
@@ -28,7 +28,7 @@ async function dashboard(data,role='Super Admin',time='19:00'){
   context.window=context;
   vm.runInNewContext(ui,context);
   await context.LocalHRMS.reload();
-  context.renderDashboard();
+  context[view]();
   return root.innerHTML;
 }
 function values(html){
@@ -101,4 +101,29 @@ test('company cards are restricted to Super Admin and local shortcuts omit cloud
     assert.match(other,/My attendance/);
     assert.equal(other.includes('Administration overview'),role==='HR Admin');
   }
+});
+
+test('full profile name, image and role badge appear on the Super Admin dashboard',async()=>{
+ const d=fixture();
+ d.identity={avatar:'photo.png',company:{name:'Example Ltd'}};
+ const html=await dashboard(d);
+ assert.match(html,/Hello, Test Admin<\/h2>/);
+ assert.match(html,/class="sa-role">Super Admin</);
+ assert.match(html,/src="photo.png"/);
+ assert.match(html,/Example Ltd/);
+ assert.doesNotMatch(await dashboard(d,'HR Admin'),/class="sa-role"/);
+});
+
+test('Settings directs owners to staff setup until an HR reviewer is eligible',async()=>{
+  const d=fixture(),settings=()=>dashboard(d,'Super Admin','19:00','renderSettings');
+  const hr=d.employees[1];
+  hr.role='HR Admin';
+  hr.accountState='PASSWORD_SETUP';
+  const empty=await settings();
+  assert.match(empty,/completed first sign-in/);
+  assert.match(empty,/data-local-action="employees"/);
+  assert.doesNotMatch(empty,/Choose HR reviewer/);
+  hr.accountState='ACTIVE';
+  assert.match(await settings(),/Choose HR reviewer/);
+  assert.doesNotMatch(await dashboard(d,'HR Admin','19:00','renderSettings'),/Independent review/);
 });

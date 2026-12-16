@@ -55,7 +55,7 @@ function createCloudBackend({
   };
   const weekend = async () => {
     const r = await get("SELECT * FROM policies WHERE kind='weekend' ORDER BY id DESC LIMIT 1");
-    return r ? JSON.parse(r.payload) : [{
+    return r ? D.weekendTimeline(JSON.parse(r.payload)) : [{
       effective: '2000-01-01',
       pattern: 'ALL',
       fifth: false

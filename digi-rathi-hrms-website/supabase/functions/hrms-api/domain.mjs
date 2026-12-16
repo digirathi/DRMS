@@ -67,6 +67,11 @@ const exported={AttendancePolicy:P};
     requireValue(Math.abs(basicPct+hraPct+specialPct-100)<.001,'Basic, HRA and special allowance must add up to 100%.');
     return {name,basicPct,hraPct,specialPct,description:String(values.description||'').trim(),hasEpf:!!values.hasEpf,hasEsic:!!values.hasEsic,hasPt:!!values.hasPt};
   }
+  // Older records appended revisions for the same month. Keep the last saved rule.
+  function weekendTimeline(schedules){
+    return [...new Map(schedules.map(s=>[s.effective,s])).values()]
+      .sort((a,b)=>a.effective.localeCompare(b.effective));
+  }
   function weekOff(value,schedules=[]){
     const iso=isoDate(value);if(!iso)return false;const d=new Date(iso+'T12:00:00'),day=d.getDay();if(day===0)return true;if(day!==6)return false;
     const policy=[...schedules].filter(s=>s.effective<=iso).sort((a,b)=>b.effective.localeCompare(a.effective))[0]||{pattern:'ALL',fifth:false};
@@ -213,7 +218,7 @@ const exported={AttendancePolicy:P};
     p.assetIds=ids;
     return p;
   }
-  const api={onboardingSteps,onboarding,employeeProfile,canReview,canReviewOwner,accessRole,accessPermissions,canAssignAccess,adminRole,canAdminister,requireValue,isoDate,date,reason,time,clock,correction,decideCorrection,assetTransition,ticketTransition,structure,weekOff,lwpDays,payroll};
+  const api={onboardingSteps,onboarding,employeeProfile,canReview,canReviewOwner,accessRole,accessPermissions,canAssignAccess,adminRole,canAdminister,requireValue,isoDate,date,reason,time,clock,correction,decideCorrection,assetTransition,ticketTransition,structure,weekendTimeline,weekOff,lwpDays,payroll};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.HRDomain=api;
 })(exported);
 export default exported.HRDomain;
