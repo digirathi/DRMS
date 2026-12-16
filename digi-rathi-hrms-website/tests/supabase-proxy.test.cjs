@@ -63,3 +63,40 @@ test('cloud gateway reports an unavailable backend rather than returning local o
 test('native Auth uses private headers only for administrative requests and encrypts session envelopes',async()=>{const {createNativeAuth}=await import('../supabase/functions/hrms-api/native-auth.mjs');const requests=[];const auth=createNativeAuth({url:'https://example.supabase.co',secretKey:'private-service-test',publishableKey:'sb_publishable_test',gatewayToken:env.HRMS_GATEWAY_TOKEN,fetcher:async(url,options)=>{requests.push({url,...options});return {ok:true,json:async()=>url.includes('/admin/users')?{id:'test-user'}:{access_token:'test-access',refresh_token:'test-refresh',expires_in:3600}};}});assert.equal(await auth.password({email:'qa@example.test',password:'test-only'}),'test-user');assert.equal(requests[0].headers.Authorization,'Bearer private-service-test');const token=await auth.login('qa@example.test','test-only');assert.equal(requests[1].headers.Authorization,undefined);assert.ok(token.expires_at>Math.floor(Date.now()/1000));await auth.verify('test-access');assert.equal(requests[2].headers.Authorization,'Bearer test-access');const cipher=auth.seal({test:'private'});assert.equal(cipher.includes('private'),false);assert.deepEqual(auth.unseal(cipher),{test:'private'});});
 
 test('private configuration loader supports an external file outside the website root',()=>{const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{spawnSync}=require('node:child_process'),folder=fs.mkdtempSync(path.join(os.tmpdir(),'drms-env-test-')),file=path.join(folder,'private.env');try{fs.writeFileSync(file,'HRMS_BACKEND=supabase\n');const result=spawnSync(process.execPath,['-e',"delete process.env.HRMS_BACKEND;require('./supabase-proxy').loadSupabaseEnvironment();console.log(process.env.HRMS_BACKEND)"],{cwd:path.join(__dirname,'..'),env:{...process.env,HRMS_BACKEND:'',HRMS_SUPABASE_ENV_FILE:file},encoding:'utf8'});assert.equal(result.status,0,result.stderr);assert.equal(result.stdout.trim(),'supabase');}finally{fs.unlinkSync(file);fs.rmdirSync(folder);}});
+
+test('hosted office checks use the verified proxy peer and reject missing or conflicting addresses',async t=>{
+ const received=[];
+ const proxy=createSupabaseProxy({
+  env:{...env,HRMS_HOSTINGER:'1',HRMS_TRUSTED_CDN_PEERS:'127.0.0.1'},
+  mailer:{status:()=>({configured:false})},
+  fetcher:async(url,{body})=>{
+   received.push(JSON.parse(body));
+   return {ok:true,json:async()=>({status:200,body:'{}'})};
+  }
+ });
+ const server=http.createServer(proxy.handle);
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ t.after(()=>{server.close();proxy.close();});
+ const call=(path,headers={},options={})=>fetch('http://127.0.0.1:'+server.address().port+'/api/v1/'+path,{headers,...options});
+ const headers={'x-real-ip':'192.0.2.45','x-forwarded-for':'203.0.113.7, 192.0.2.45'};
+ await call('local/bootstrap',headers);
+ assert.equal(received.at(-1).ip,'192.0.2.45');
+ await call('attendance/clock-in',{'x-forwarded-for':'203.0.113.7, 2001:db8::5'},{method:'POST'});
+ assert.equal(received.at(-1).ip,'2001:db8::5');
+ for(const bad of [{},{...headers,'x-real-ip':'192.0.2.46'},{'x-real-ip':'invalid'},{'x-real-ip':'127.0.0.1'}]){
+  await call('local/bootstrap',bad);
+  assert.equal(received.at(-1).ip,'');
+ }
+ await call('auth/me',headers);
+ assert.equal(received.at(-1).ip,'127.0.0.1');
+ assert.equal((await call('attendance/office',{},{method:'PUT',body:'{"requireIp":true}'})).status,409);
+ assert.equal((await call('attendance/office',{},{method:'PUT',body:'{"requireGps":true}'})).status,200);
+});
+test('Hostinger does not infer trust from localhost or forwarded headers',async t=>{
+ const proxy=createSupabaseProxy({env:{...env,HRMS_HOSTINGER:'1'},mailer:{status:()=>({configured:false})}});
+ const server=http.createServer(proxy.handle);
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ t.after(()=>{server.close();proxy.close();});
+ const res=await fetch('http://127.0.0.1:'+server.address().port+'/api/v1/backend-status',{headers:{'x-real-ip':'192.0.2.1','x-forwarded-for':'192.0.2.1'}});
+ assert.equal((await res.json()).officeIpAvailable,false);
+});

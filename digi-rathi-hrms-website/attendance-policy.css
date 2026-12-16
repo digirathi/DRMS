@@ -2,3 +2,35 @@
 @media(max-width:1000px){.ap-settings{grid-template-columns:1fr}}@media(max-width:640px){.ap-card{padding:18px;border-radius:14px}.ap-heading{flex-wrap:wrap;gap:10px}.ap-heading>div{flex:1 1 calc(100% - 60px)}.ap-heading .ap-pill{margin-left:52px}.ap-rule-grid{grid-template-columns:1fr}.ap-rule-grid article{padding:14px;display:grid;grid-template-columns:26px 1fr;gap:4px 10px}.ap-rule-grid article .ap-rule-icon{grid-row:1/4;margin:0;align-self:start}.ap-rule-grid strong,.ap-rule-grid small{grid-column:2}.ap-rule-grid strong{font-size:.96rem}.ap-month{align-items:flex-start}.ap-month-value span{max-width:90px}.ap-form{grid-template-columns:1fr}.ap-heading h3{font-size:1.02rem}.ap-heading p{font-size:.8rem}.lb-controls button{min-height:44px}}
 
 .lb-mail-notice{display:flex;align-items:flex-start;gap:12px;border:1px solid var(--line);padding:16px;border-radius:10px;margin-bottom:18px;background:var(--panel-soft);line-height:1.6}.lb-mail-notice>svg{width:22px;height:22px;flex-shrink:0;color:var(--primary);margin-top:2px}.lb-mail-notice p{margin:4px 0 0;color:var(--muted);font-size:.83rem}.lb-mail-status{display:block;font-size:.78rem;color:var(--muted);margin-bottom:8px}.lb-password-icon{display:inline-flex;background:var(--primary-soft);color:var(--primary);padding:14px;border-radius:14px;margin-bottom:14px}.lb-password-icon svg{width:26px;height:26px}.lb-password-account{background:var(--panel-soft);padding:14px;border:1px solid var(--line);border-radius:10px;overflow-wrap:anywhere}.lb-password-account small{display:block;font-size:.72rem;margin-top:6px}.lb-setup>button{min-height:46px}.lb-setup>button[type=submit]{width:100%}
+
+/* Super Admin attendance editors */
+.ap-settings { align-items:start; container-type:inline-size }
+.ap-editor { margin:0; padding:clamp(16px,2vw,26px); container-type:inline-size }
+.ap-editor .ap-heading { padding-bottom:18px; margin-bottom:18px; border-bottom:1px solid var(--line) }
+.ap-editor .ap-heading h3 { line-height:1.35 }
+.ap-editor .ap-heading p { font-size:.8rem }
+.ap-editor fieldset { min-inline-size:0 }
+.ap-editor .ap-form { grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px }
+.ap-editor .ap-form[hidden] { display:none }
+.ap-editor .ap-form label { line-height:1.45; justify-content:space-between }
+.ap-editor .ap-form :is(input,select) { font-weight:500; min-width:0; background:var(--panel); border:1px solid var(--line-strong,var(--line)); font-variant-numeric:tabular-nums }
+.ap-editor small { display:block; color:var(--muted); font-weight:400; font-size:.78rem; line-height:1.55; overflow-wrap:anywhere }
+.ap-editor .ap-toggle { display:flex; align-items:center; justify-content:space-between; gap:14px; min-height:48px; padding:10px 14px; border-radius:10px; background:var(--panel-soft); border:1px solid var(--line); font-size:.88rem; font-weight:600; cursor:pointer }
+.ap-editor fieldset > * + * { margin-top:16px }
+.ap-editor .ap-form > * { margin-top:0 }
+.ap-editor .ap-toggle:has(:checked) { background:var(--primary-soft); border-color:color-mix(in srgb,var(--primary) 28%,var(--line)) }
+.ap-editor .ap-toggle input { appearance:none; width:40px; height:24px; min-height:0; padding:3px; margin:0; flex:none; border:0; border-radius:24px; background:var(--muted); cursor:inherit }
+.ap-editor .ap-toggle input::before { content:""; display:block; width:18px; height:18px; background:white; border-radius:50% }
+.ap-editor .ap-toggle input:checked { background:var(--primary) }
+.ap-editor .ap-toggle input:checked::before { transform:translateX(16px) }
+.ap-editor .ap-toggle:has(:disabled) { cursor:default }
+.ap-editor .ap-location { display:flex; align-items:center; gap:6px 12px; flex-wrap:wrap }
+.ap-editor .ap-locate { display:inline-flex; gap:6px; align-items:center; color:var(--primary); border:none; background:transparent; padding:6px 0; font-size:.83rem; font-weight:650; cursor:pointer }
+.ap-editor .ap-locate svg { width:16px; height:16px }
+.ap-editor .ap-preview { padding-left:12px; border-left:3px solid var(--primary); font-size:.84rem; line-height:1.55; margin-bottom:0 }
+.ap-editor .ap-preview + small { margin-top:6px }
+.ap-editor .ap-save { display:flex; align-items:center; gap:8px; margin-top:20px; padding:12px; white-space:normal }
+.ap-editor .ap-save svg { width:18px; height:18px }
+@container (max-width:360px) { .ap-editor .ap-form { grid-template-columns:minmax(0,1fr) } }
+@media (max-width:1000px) { .ap-settings { grid-template-columns:minmax(0,1fr) } }
+@media (forced-colors:active) { .ap-editor .ap-toggle input { appearance:auto } .ap-editor .ap-toggle input::before { display:none } }
