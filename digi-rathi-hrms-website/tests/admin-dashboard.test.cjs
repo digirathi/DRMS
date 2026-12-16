@@ -103,6 +103,12 @@ test('company cards are restricted to Super Admin and local shortcuts omit cloud
   }
 });
 
+test('dashboard header offers sign out for every signed-in role',async()=>{
+  for(const role of ['Super Admin','HR Admin','Employee']){
+    const header=(await dashboard(fixture(),role)).split('</header>')[0];
+    assert.match(header,/data-local-action="logout"[^>]*>Sign out<\/button>/);
+  }
+});
 test('full profile name, image and role badge appear on the Super Admin dashboard',async()=>{
  const d=fixture();
  d.identity={avatar:'photo.png',company:{name:'Example Ltd'}};

@@ -162,7 +162,11 @@
             </div>`:`<span class="ew-eyebrow">${cloud?'DigiRathi HRMS':'Local HRMS'} · ${e(appState.role)}</span>
             <h2>Hello, ${e(user.name.split(' ')[0])}</h2>`}
             <p>${D.date(E.companyDate())} · ${superAdmin?e(data.extra?.company?.name||data.identity?.company?.name||'Company overview')+' · India time':cloud?'Records are saved in Supabase.':'Attendance is saved in your local database.'}</p>
-          </div>${button('Refresh records','refresh',false,'','refresh-cw')}
+          </div>
+          <div class="module-actions">
+            ${button('Refresh records','refresh',false,'','refresh-cw')}
+            ${button('Sign out','logout',false,'','log-out')}
+          </div>
         </header>
         ${superAdmin?adminOverview():''}
         ${clockCard()}
