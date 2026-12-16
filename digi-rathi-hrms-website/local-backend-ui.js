@@ -209,21 +209,96 @@
       await reload();U.finish('Account access updated for '+target.name+'.');renderAll();
     },title);
   }
+  const accountStatus=p=>p.status!=='Active'?'Offboarded':p.accountState==='ACTIVE'?'Active':'Pending setup';
+  const grossFormat=new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'});
+  function accountRow(p,actor){
+    const status=accountStatus(p),manage=D.canAdminister(appState.role,actor,p);
+    const pending=status==='Pending setup',department=p.dept||p.department||'Unassigned';
+    const initials=p.name.trim().split(/\s+/).slice(0,2).map(word=>word[0]).join('').toUpperCase();
+    const signIn=pending?(manage?welcomeStatus(p.mailDelivery?.status,p.mailDelivery?.error_code):'Managed by Super Admin'):status;
+    const tools=[
+      manage?button('Edit profile','edit-employee',false,p.id,'square-pen'):'',
+      manage?button('Onboarding record','onboarding-record',false,p.id,'file-text'):'',
+      manage&&pending?button('Resend welcome email','invite',false,p.id,'mail'):'',
+      accessActions(p)
+    ].join('');
+    return `<details class="ea-row" data-employee="${e(p.id)}">
+      <summary class="ea-grid">
+        <span class="ea-person"><span class="ea-avatar" aria-hidden="true">${e(initials)}</span>
+          <span><strong>${e(p.name)}${actor===p.id?' <small>(you)</small>':''}</strong><small>${e(p.email||p.id)}</small></span>
+        </span>
+        <span class="ea-job">${e(p.designation||'No designation')}<small>${e(department)}</small></span>
+        <span class="ea-role">${e(p.role)}</span>
+        <span class="ea-status" data-status="${status}">${status}</span>
+        ${U.icon('chevron-down')}
+      </summary>
+      <div class="ea-details">
+        <dl>${[['Employee ID',p.id],['Shift',p.shift],['Monthly gross',p.monthlyGross==null?'—':grossFormat.format(p.monthlyGross)],['Sign-in',signIn]]
+          .map(([label,value])=>`<div><dt>${label}</dt><dd>${e(value||'—')}</dd></div>`).join('')}</dl>
+        ${tools?`<div class="ea-actions">${tools}</div>`:''}
+      </div>
+    </details>`;
+  }
+
   function accounts(){
     if(!live())return;
-    const rows=employees.map(p=>[
-      e(p.name)+'<small>'+e(p.email)+'</small>',
-      e(p.dept)+'<small>'+e(p.designation)+'</small>',
-      e(p.role),
-      e(p.shift),
-      e(new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',minimumFractionDigits:2}).format(p.monthlyGross)),
-      p.status!=='Active'?e('Offboarded'):p.accountState==='ACTIVE'?e(p.id===me().id?'Your active account':'Active account'):
-        D.canAdminister(appState.role,me().id,p)?
-          '<span class="lb-mail-status">'+e(welcomeStatus(p.mailDelivery?.status,p.mailDelivery?.error_code))+'</span>'+button('Resend welcome email','invite',false,p.id,'mail'):
-          e('Super Admin manages this account'),
-      (D.canAdminister(appState.role,me().id,p)?button('Edit profile','edit-employee',false,p.id,'square-pen')+button('Onboarding record','onboarding-record',false,p.id,'file-text'):'')+accessActions(p)
-    ]);
-    document.getElementById('employees').innerHTML=`<div class="lb-title"><div><h2>Employee accounts</h2><p>Onboarding emails sign-in details to the official email address. Employees change their password on first sign-in.</p></div><div class="module-actions">${button('Refresh delivery','refresh',false,'','refresh-cw')}${button('Onboard employee','onboard',true,'','user-plus')}</div></div><section class="ap-card">${table(['Employee','Department / designation','Access','Shift','Monthly gross','Sign-in','Account access'],rows)}</section>`;
+    const root=document.getElementById('employees');
+    if(!admin()){root.innerHTML='';return;}
+    const actor=me().id;
+    const previous=root.querySelector('.ea-page');
+    const retain=previous?.dataset.actor===String(actor);
+    const last=key=>retain?previous.querySelector('[name="'+key+'"]').value:'';
+    const options=(items,all,selected)=>`<option value="">${all}</option>`+
+      [...new Set(items)].filter(Boolean).sort().map(v=>`<option value="${e(v)}"${selected===v?' selected':''}>${e(v)}</option>`).join('');
+    const groups=['All','Active','Pending setup','Offboarded'];
+    const selected=retain?previous.querySelector('[aria-pressed="true"]').dataset.group:'All';
+    const expanded=new Set(retain?Array.from(previous.querySelectorAll('details[open]'),row=>row.dataset.employee):[]);
+    const rows=employees.map(p=>({p,status:accountStatus(p),dept:p.dept||p.department||'Unassigned',
+      text:[p.id,p.name,p.email,p.designation,p.department,p.dept,p.role].join(' ').toLowerCase()}));
+    root.innerHTML=`<div class="ea-page" data-actor="${e(actor)}">
+      <header class="ea-heading"><div><h2>Employee accounts</h2><p>Manage profiles, sign-in access and onboarding.</p></div>
+        <div class="ea-actions">${button('Refresh','refresh',false,'','refresh-cw')}${button('Onboard employee','onboard',true,'','user-plus')}</div>
+      </header>
+      <section class="ea-panel" aria-label="Employee accounts">
+        <div class="ea-groups" role="group" aria-label="Account status">
+          ${groups.map(group=>`<button type="button" data-group="${group}" aria-pressed="${selected===group}">${group}<span>${group==='All'?rows.length:rows.filter(r=>r.status===group).length}</span></button>`).join('')}
+        </div>
+        <div class="ea-filters">
+          <label>${U.icon('search')}<input name="query" type="search" aria-label="Search employees" placeholder="Search name, ID or email" value="${e(last('query'))}"></label>
+          <select name="department" aria-label="Department">${options(rows.map(r=>r.dept),'All departments',last('department'))}</select>
+          <select name="role" aria-label="Access role">${options(rows.map(r=>r.p.role),'All roles',last('role'))}</select>
+        </div>
+        <div class="ea-grid ea-labels" aria-hidden="true"><span>Employee</span><span>Position &amp; department</span><span>Access role</span><span>Status</span></div>
+        <div class="ea-results"></div>
+        <footer><span role="status"></span><button type="button" data-clear hidden>Clear filters</button></footer>
+      </section>
+    </div>`;
+    const page=root.querySelector('.ea-page'),results=page.querySelector('.ea-results');
+    const query=page.querySelector('input'),dept=page.querySelector('[name="department"]'),role=page.querySelector('[name="role"]');
+    const tabs=page.querySelectorAll('[data-group]');
+    function update(group){
+      if(group)tabs.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.group===group)));
+      const current=page.querySelector('[aria-pressed="true"]').dataset.group;
+      const term=query.value.trim().toLowerCase();
+      const matches=rows.filter(r=>(current==='All'||r.status===current)&&(!dept.value||dept.value===r.dept)&&
+        (!role.value||role.value===r.p.role)&&r.text.includes(term));
+      results.innerHTML=matches.map(r=>accountRow(r.p,actor)).join('')||
+        `<div class="ea-empty">${U.icon('users')}<strong>${rows.length?'No matching employees':'No employee accounts yet'}</strong>
+          ${rows.length?'Try another search or clear the filters.':'Use Onboard employee to create the first account.'}</div>`;
+      for(const row of results.children)if(expanded.has(row.dataset.employee))row.open=true;
+      page.querySelector('[role="status"]').textContent=`Showing ${matches.length} of ${rows.length} ${rows.length===1?'account':'accounts'}`;
+      page.querySelector('[data-clear]').hidden=!(term||dept.value||role.value||current!=='All');
+      refreshIcons();
+    }
+    tabs.forEach(b=>b.onclick=()=>update(b.dataset.group));
+    query.oninput=dept.onchange=role.onchange=()=>update();
+    page.querySelector('[data-clear]').onclick=()=>{query.value=dept.value=role.value='';update('All');query.focus();};
+    update(selected);
+    results.addEventListener('toggle',event=>{
+      const row=event.target;
+      if(row.open)expanded.add(row.dataset.employee);
+      else expanded.delete(row.dataset.employee);
+    },true);
   }
   async function payrollPreview(){const response=await apiRequest(`/api/v1/payroll/attendance-preview?month=${payMonth}&year=${payYear}`);preview=response;payroll();refreshIcons();}
   function payroll(){if(!live())return;const root=document.getElementById('payroll');if(!admin()){root.innerHTML=message('My payroll','Your monthly gross salary is '+cash(person()?.monthlyGross)+'. Published salary slips, detailed structures and bank records need the payroll backend integration.');return;}
