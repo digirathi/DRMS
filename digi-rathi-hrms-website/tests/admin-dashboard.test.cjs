@@ -73,6 +73,8 @@ test('cloud queues exclude self reviews and distinguish current payroll from all
   d.hr.requests=[{employee_id:'SA',status:'PENDING_APPROVAL'},{employee_id:'A',status:'PENDING_APPROVAL'},{employee_id:'B',status:'CANCELLATION_REQUESTED'}];
   d.hr.slips=[{year:2026,month:11,status:'DRAFT',employee_id:'A'}];
   const html=await dashboard(d),cards=values(html);
+  assert.doesNotMatch(html,/Supabase connected|lb-live/);
+  assert.match(html,/Clock in · WFH/);
   assert.equal(cards['Pending leaves'],'2');
   assert.equal(cards['Bank changes'],'1');
   assert.equal(cards['Salary drafts'],'1');
