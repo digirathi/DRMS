@@ -24,9 +24,11 @@
     else if(start!==null)state=now-start>86400000?'MISSING_OUT':'ACTIVE';
     else if(fullLeave)state='LEAVE';
     else if(off)state='OFF';
-    const minutes=start!==null?Math.max(0,Math.floor(((end??now)-start)/60000)):0;
+    const seconds=start!==null?Math.max(0,Math.floor(((end??now)-start)/1000)):0;
+    const minutes=Math.floor(seconds/60),duration=D.clock(minutes);
+    const timer=duration+':'+String(seconds%60).padStart(2,'0');
     const issue=state==='INVALID'?(start!==null&&start>now||end!==null&&end>now?'A recorded punch is later than the current company time.':start===null?'A clock-out is recorded without a clock-in.':'Clock-out is earlier than clock-in.'):state==='CONFLICT'?'A recorded punch overlaps approved full-day leave.':state==='MISSING_OUT'?'This shift has been open for more than 24 hours.':'';
-    return {record:r,state,issue,minutes,duration:D.clock(minutes),shift:window,progress:window?Math.min(100,Math.round(minutes/window.minutes*100)):0,canIn:state==='READY'||state==='OFF',canOut:state==='ACTIVE'};
+    return {record:r,state,issue,minutes,duration,timer,shift:window,progress:window?Math.min(100,Math.round(minutes/window.minutes*100)):0,canIn:state==='READY'||state==='OFF',canOut:state==='ACTIVE'};
   }
   function owns(record,id){return !!id&&!!record&&[record.employeeId,record.employeeCode,record.requesterId].some(v=>v!==undefined&&String(v)===String(id));}
   function balance(id,type,balances,requests,excludeId){const b=balances.find(r=>owns(r,id)&&r.leaveTypeId===type),reserved=requests.filter(r=>r.id!==excludeId&&owns(r,id)&&r.leaveTypeId===type&&pending.includes(r.status)).reduce((n,r)=>n+Number(r.totalDays||0),0);return {assigned:!!b,available:b?Number(b.availableBalance):0,reserved,remaining:b?Number(b.availableBalance)-reserved:0,used:b?Number(b.used||0):0};}

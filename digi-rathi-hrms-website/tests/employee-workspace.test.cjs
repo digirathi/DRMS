@@ -32,3 +32,16 @@ test('dashboard cards retain visible clock controls and enforce shift states wit
  for(const role of ['Super Admin','HR Admin']){c.appState.role=role;c.renderDashboard();assert.match(root.html,/My attendance · Test Staff/);assert.match(root.html,/Clock in · WFO/);assert.match(root.html,/Clock in · WFH/);}
  const html=fs.readFileSync(require('node:path').join(__dirname,'../index.html'),'utf8');assert.doesNotMatch(html,/topClockInButton|topWfhClockInButton|topClockOutButton|clockInControls/);
 });
+
+test('attendance timer ticks in seconds and stops at clock-out without changing recorded minutes',()=>{
+  const record={checkInAt:new Date(now).toISOString()};
+  const at=ms=>E.attendance(record,{now:now+ms});
+  assert.equal(at(0).timer,'00:00:00');
+  assert.equal(at(1000).timer,'00:00:01');
+  assert.equal(at(59999).timer,'00:00:59');
+  assert.equal(at(60000).timer,'00:01:00');
+  assert.equal(at(3600000).timer,'01:00:00');
+  record.checkOutAt=now+3605000;
+  assert.equal(at(3700000).timer,'01:00:05');
+  assert.equal(at(3700000).duration,'01:00');
+});
