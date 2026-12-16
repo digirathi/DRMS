@@ -2633,3 +2633,20 @@ body.dark #attendanceSearchInput::placeholder,
 
 
 
+
+/* Employee sign-in and account setup */
+.auth-link-row { gap:12px; flex-wrap:wrap; align-items:center; }
+#firstLoginLink { margin-right:auto; text-decoration:none; }
+#firstLoginLink:hover { text-decoration:underline; }
+.password-entry { position:relative; display:block; width:100%; min-width:0; }
+.auth-panel .password-entry input, .module-dialog .password-entry input { padding-right:48px; width:100%; }
+.password-entry input::-ms-reveal { display:none; }
+.password-entry .password-eye {
+  position:absolute; right:2px; top:50%; transform:translateY(-50%);
+  display:grid; place-items:center; width:42px; height:42px; padding:0;
+  border:0; border-radius:8px; background:transparent; color:var(--muted-text); cursor:pointer;
+}
+.password-eye:hover, .password-eye:focus-visible { color:var(--primary); background:var(--primary-soft); }
+.password-eye svg { width:21px; height:21px; }
+.password-entry input[type=password] + .password-eye .eye-slash { display:none; }
+.auth-screen { align-items:safe center; }

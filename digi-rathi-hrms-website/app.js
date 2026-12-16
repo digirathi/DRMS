@@ -918,6 +918,49 @@ function startClockTimer() {
 
 
 
+function addPasswordEyes(root) {
+  for (const input of root.querySelectorAll('input[type="password"]')) {
+    if (input.closest('.password-entry')) continue;
+    const caption = input.closest('label')?.firstChild?.textContent.trim() || 'Password';
+    const wrapper = document.createElement('span');
+    wrapper.className = 'password-entry';
+    const eye = document.createElement('button');
+    eye.type = 'button';
+    eye.className = 'password-eye';
+    eye.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2 12Q12 -4 22 12Q12 28 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="M3 3L21 21"/></svg>';
+    function reveal(visible) {
+      input.type = visible ? 'text' : 'password';
+      eye.setAttribute('aria-label', (visible ? 'Hide ' : 'Show ') + caption.toLowerCase());
+      eye.title = visible ? 'Hide password' : 'Show password';
+    }
+    input.before(wrapper);
+    wrapper.append(input, eye);
+    reveal(false);
+    eye.addEventListener('mousedown', event => event.preventDefault());
+    eye.addEventListener('click', event => {
+      event.preventDefault();
+      reveal(input.type === 'password');
+    });
+    input.form?.addEventListener('reset', () => reveal(false));
+  }
+}
+
+function configureFirstLogin() {
+  const form = document.getElementById('loginForm');
+  if (location.pathname.replace(/\/$/, '') !== '/first-login') return;
+  form.dataset.firstLogin = 'true';
+  form.querySelector('.eyebrow').textContent = 'First sign-in · Step 1 of 2';
+  form.querySelector('h1').textContent = 'Welcome to DRMS';
+  form.querySelector('.auth-heading p:last-child').textContent = 'Enter the details from your welcome email. You’ll choose a new password next.';
+  form.querySelector('[name="email"]').closest('label').firstChild.textContent = 'Work email or employee ID';
+  form.querySelector('[name="password"]').closest('label').firstChild.textContent = 'Temporary password';
+  form.querySelector('#loginButton span').textContent = 'Verify temporary password';
+  const link = form.querySelector('#firstLoginLink');
+  link.href = '/';
+  link.textContent = 'Back to sign in';
+  form.querySelector('#forgotPasswordLink').hidden = true;
+}
+
 function showLogin(message, isError = false) {
 
   if (appState.isMockBypass) return;
@@ -946,7 +989,7 @@ function showLogin(message, isError = false) {
 
   $("#loginButton").disabled = false;
 
-  $("#loginButton span").textContent = "Sign in";
+  $("#loginButton span").textContent = $("#loginForm").dataset.firstLogin ? "Verify temporary password" : "Sign in";
 
   if ($("#mockBypassButton")) $("#mockBypassButton").disabled = false;
 
@@ -1046,9 +1089,10 @@ async function submitLogin(event) {
 
     $("#loginButton").disabled = false;
 
-    $("#loginButton span").textContent = "Sign in";
+    $("#loginButton span").textContent = $("#loginForm").dataset.firstLogin ? "Verify temporary password" : "Sign in";
 
-    showLogin(error.message === "Please login again." ? "Email or password is incorrect." : error.message, true);
+    const hint = event.target.dataset.firstLogin ? "Check your work email or employee ID and temporary password. If it expired, ask HR for a new welcome email." : "Email or password is incorrect.";
+    showLogin(error.message === "Please login again." ? hint : error.message, true);
 
   }
 
@@ -1437,6 +1481,8 @@ async function apiRequest(path, options = {}) {
 
 function bindEvents() {
 
+  configureFirstLogin();
+  addPasswordEyes($("#authScreen"));
   $("#loginForm").addEventListener("submit", submitLogin);
 
   if ($("#mockBypassButton")) $("#mockBypassButton").addEventListener("click", (e) => { e.preventDefault(); bypassLoginWithMock(); });

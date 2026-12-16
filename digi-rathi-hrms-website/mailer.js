@@ -76,11 +76,11 @@ function welcomeMessage({name, email, employeeId, role, temporaryPassword, websi
     'Sign in with your work email or employee ID and the temporary password.',
     'You must set a new password before you can open your dashboard.'
   ];
-  const action = {url: websiteUrl, label: 'Set up my DRMS access'};
+  const action = {url: new URL('/first-login', websiteUrl).href, label: 'Set up my DRMS access'};
   const footer = 'Keep these details private. If you need help or did not expect this email, contact the HR team.';
   const text = [
     greeting, intro, details.map(([label, value]) => `${label}: ${value}`).join('\n'),
-    steps.map((step, index) => `${index + 1}. ${step}`).join('\n'), websiteUrl, footer, `${companyName} HR Team`
+    steps.map((step, index) => `${index + 1}. ${step}`).join('\n'), action.url, footer, `${companyName} HR Team`
   ].join('\n\n');
   return {
     to: email,

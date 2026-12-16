@@ -18,6 +18,7 @@ test('welcome mail uses the first-day template and sends only the inline logo to
   assert.equal(captured.bcc,undefined);
   assert.equal(captured.subject,'Test, set up DRMS before your first day');
   assert.match(captured.html,/Set up my DRMS access/);
+  for(const body of [captured.text,captured.html])assert.ok(body.includes('https://hrms.company.test/first-login'));
   assertBrand(captured);
   assert.equal(JSON.stringify(mailer.status()).includes(env.SMTP_PASSWORD),false);
 });
