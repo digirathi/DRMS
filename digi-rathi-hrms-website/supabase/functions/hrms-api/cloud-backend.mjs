@@ -72,6 +72,10 @@ function createCloudBackend({
     dept: r.department,
     department: r.department,
     designation: r.designation,
+    phone:r.phone,
+    probationUntil:r.probation_until,
+    noticeStart:r.notice_start,
+    noticeEnd:r.notice_end,
     role: D.accessRole(r.role),
     shift: r.shift,
     status: r.active ? 'Active' : 'Inactive',
@@ -83,6 +87,7 @@ function createCloudBackend({
   });
   const safeEmployee = async (r, actor) => {
     const p = await employee(r);
+    if(r.independent_reviewer_id===actor.id||r.id===actor.id)p.independentReviewerId=r.independent_reviewer_id||null;
     if (actor.role === 'EMPLOYEE' && actor.id !== r.id) delete p.monthlyGross;
     return p;
   };
@@ -173,6 +178,7 @@ function createCloudBackend({
     check(employee, 'Employee not found.', 404);
     const userId = await nativeAuth.password({
       ...employee,
+      email:employee.auth_login_email||employee.email,
       password
     });
     await run('UPDATE employees SET auth_user_id=? WHERE id=?', userId, id);
@@ -184,6 +190,10 @@ function createCloudBackend({
       configured = mailer.status().configured,
       expiresAt = now() + 24 * 3600000;
     await tx(async () => {
+      target=await get('SELECT * FROM employees WHERE id=?',target.id);
+      const sender=await get('SELECT * FROM employees WHERE id=?',actor.id);
+      check(target?.active,'This employee is offboarded.',409);
+      check(sender?.active&&D.canAdminister(sender.role,sender.id,target),'You cannot send credentials for this employee.',403);
       const existing = await get('SELECT * FROM accounts WHERE employee_id=?', target.id),
         previous = await get('SELECT * FROM onboarding_mail WHERE employee_id=?', target.id);
       check(!existing || existing.must_change_password, 'This account is already active. Welcome emails cannot reset an active password.', 409);
@@ -250,18 +260,22 @@ function createCloudBackend({
     id: target.id,
     role: target.role
   }), 'Only Super Admin can manage administrator records. You cannot review your own correction.', 403);
-  async function startSession(res, actor, req) {
-    const t = token(),
-      pending = (await me(actor)).mustChangePassword,
-      seconds = pending ? 900 : 28800;
-    check(actor.nativeSession, 'Sign in again to start a Supabase session.', 401);
-    await run('DELETE FROM sessions WHERE expires<=?', now());
-    const account = await get('SELECT credential_version FROM accounts WHERE employee_id=?', actor.id);
-    await run('INSERT INTO sessions(token_hash,employee_id,csrf,expires,auth_tokens,credential_version) VALUES(?,?,?,?,?,?)', hash(t), actor.id, token(), now() + seconds * 1000, nativeAuth.seal(actor.nativeSession), account.credential_version);
-    const publicUrl = mailer.publicOrigin ? new URL(mailer.publicOrigin) : null,
-      secure = req?.socket.encrypted || publicUrl?.protocol === 'https:' && req?.headers.host === publicUrl.host;
-    res.setHeader('Set-Cookie', `dr_session=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}${secure ? '; Secure' : ''}`);
-    return await me(actor);
+  async function startSession(res, actor, req, expectedVersion) {
+    check(actor.nativeSession,'Sign in again to start a Supabase session.',401);
+    const t=token(),session=await tx(async()=>{
+      const current=await get('SELECT * FROM employees WHERE id=? AND active=1',actor.id);
+      const account=await get('SELECT credential_version,must_change_password FROM accounts WHERE employee_id=?',actor.id);
+      check(current&&account&&(expectedVersion===undefined||account.credential_version===expectedVersion),'Account access changed. Sign in again.',401);
+      const seconds=account.must_change_password?900:28800;
+      await run('DELETE FROM sessions WHERE expires<=?',now());
+      await run('INSERT INTO sessions(token_hash,employee_id,csrf,expires,auth_tokens,credential_version) VALUES(?,?,?,?,?,?)',
+        hash(t),actor.id,token(),now()+seconds*1000,nativeAuth.seal(actor.nativeSession),account.credential_version);
+      return {seconds,user:await me(current)};
+    });
+    const publicUrl=mailer.publicOrigin?new URL(mailer.publicOrigin):null;
+    const secure=req?.socket.encrypted||publicUrl?.protocol==='https:'&&req?.headers.host===publicUrl.host;
+    res.setHeader('Set-Cookie','dr_session='+t+'; HttpOnly; SameSite=Strict; Path=/; Max-Age='+session.seconds+(secure?'; Secure':''));
+    return session.user;
   }
   function values(v) {
     const name = String(v.name || '').trim(),
@@ -290,7 +304,7 @@ function createCloudBackend({
     let text = '';
     for await (const chunk of req) {
       text += chunk;
-      check(Buffer.byteLength(text) <= (req.url.startsWith('/api/v1/profile/image') ? 1500000 : 32768), 'Request too large.', 413);
+      check(Buffer.byteLength(text) <= (req.url==='/api/v1/employees/onboard'?11400000:req.url.startsWith('/api/v1/profile/image') ? 1500000 : 32768), 'Request too large.', 413);
     }
     try {
       return JSON.parse(text || '{}');
@@ -339,18 +353,18 @@ function createCloudBackend({
           await audit(id, 'SETUP', id, {});
           return await get('SELECT * FROM employees WHERE id=?', id);
         });
-        actor.nativeSession = await nativeAuth.login(actor.email, v.password);
+        actor.nativeSession = await nativeAuth.login(actor.auth_login_email||actor.email, v.password);
         return reply(201, await startSession(res, actor, req));
       }
       if (route === '/api/v1/auth/login' && method === 'POST') {
         await limit('login:' + ip);
         const v = await body(req),
           id = String(v.email || '').toLowerCase().trim(),
-          r = await get('SELECT e.*,a.must_change_password,a.temp_expires FROM employees e JOIN accounts a ON e.id=a.employee_id WHERE (e.email=? OR a.login_id=? OR (a.login_id IS NULL AND lower(e.id)=?)) AND e.active=1', id, id, id);
+          r = await get('SELECT e.*,a.must_change_password,a.temp_expires,a.credential_version FROM employees e JOIN accounts a ON e.id=a.employee_id WHERE (e.email=? OR a.login_id=? OR (a.login_id IS NULL AND lower(e.id)=?)) AND e.active=1', id, id, id);
         check(r && typeof v.password === 'string' && v.password.length <= 128, 'Email or password is incorrect.', 401);
         check(!r.must_change_password || r.temp_expires > now(), 'Your temporary password expired. Ask HR to resend the welcome email.', 401);
-        r.nativeSession = await nativeAuth.login(r.email, v.password);
-        return reply(200, await startSession(res, r, req));
+        r.nativeSession = await nativeAuth.login(r.auth_login_email||r.email, v.password);
+        return reply(200, await startSession(res,r,req,r.credential_version));
       }
       if (route === '/api/v1/accounts/activate' && method === 'POST') {
         await limit('activate:' + ip);
@@ -468,7 +482,7 @@ function createCloudBackend({
           await run('DELETE FROM sessions WHERE employee_id=?', a.id);
           await audit(a.id, 'FIRST_LOGIN_PASSWORD_SET', a.id, {});
         });
-        a.nativeSession = await nativeAuth.login(a.email, v.password);
+        a.nativeSession = await nativeAuth.login(a.auth_login_email||a.email, v.password);
         return reply(200, await startSession(res, a, req));
       }
       const account = await get('SELECT must_change_password,temp_expires FROM accounts WHERE employee_id=?', a.id);
@@ -477,11 +491,11 @@ function createCloudBackend({
       if(route==='/api/v1/auth/credentials'&&method==='PUT'){
         await limit('credentials:'+a.id);const v=await body(req),previous=await get('SELECT * FROM accounts WHERE employee_id=?',a.id);
         check(typeof v.currentPassword==='string'&&v.currentPassword.length<=128,'Enter your current password.',400);
-        const verified=await nativeAuth.login(a.email,v.currentPassword),alias=v.loginId?loginId(v.loginId):previous.login_id,newPassword=String(v.newPassword||'');
+        const verified=await nativeAuth.login(a.auth_login_email||a.email,v.currentPassword),alias=v.loginId?loginId(v.loginId):previous.login_id,newPassword=String(v.newPassword||'');
         check(alias!==previous.login_id||newPassword,'Change your login ID or enter a new password.');
         if(newPassword){check(newPassword.length>=12&&newPassword.length<=128,'Use a password with 12–128 characters.');check(newPassword===v.confirm,'Passwords do not match.');check(newPassword!==v.currentPassword,'Choose a password different from your current password.');}
         await tx(async()=>{const latest=await get('SELECT credential_version FROM accounts WHERE employee_id=?',a.id);check(latest.credential_version===previous.credential_version,'Your credentials changed. Sign in again.',409);if(alias)await setLoginId(a.id,alias);if(newPassword)await setPassword(a.id,newPassword);else await run('UPDATE accounts SET credential_version=credential_version+1 WHERE employee_id=?',a.id);await run('DELETE FROM sessions WHERE employee_id=?',a.id);await audit(a.id,'ACCOUNT_CREDENTIALS_CHANGED',a.id,{loginIdChanged:alias!==previous.login_id,passwordChanged:!!newPassword});});
-        a.nativeSession=newPassword?await nativeAuth.login(a.email,newPassword):verified;return reply(200,await startSession(res,a,req));
+        a.nativeSession=newPassword?await nativeAuth.login(a.auth_login_email||a.email,newPassword):verified;return reply(200,await startSession(res,a,req));
       }
       if (await extensions.handle({
         route,
@@ -542,26 +556,42 @@ function createCloudBackend({
           }))
         });
       }
-      if (route === '/api/v1/employees/onboard' && method === 'POST') {
+      const onboardingView=route.match(/^\/api\/v1\/employees\/([^/]+)\/onboarding$/);
+      if(onboardingView&&method==='GET'){
         admin(a);
-        const v = await body(req),
-          x = values(v);
-        check(a.role === 'SUPER_ADMIN' || x.role === 'EMPLOYEE', 'Only Super Admin can assign HR Admin access.', 403);
-        const id = 'EMP-' + crypto.randomUUID();
-        await tx(async () => {
-          check(!(await get('SELECT id FROM employees WHERE email=?', x.email)), 'This email already has an employee account.', 409);
-          await run('INSERT INTO employees(id,name,email,role,department,designation,shift,monthly_gross) VALUES(?,?,?,?,?,?,?,?)', id, x.name, x.email, x.role, x.department, x.designation, x.shift, x.gross);
-          await audit(a.id, 'EMPLOYEE_CREATED', id, {
-            name: x.name,
-            role: x.role
-          });
+        const id=onboardingView[1];
+        mayManage(a,await get('SELECT id,role FROM employees WHERE id=?',id));
+        const row=await get('SELECT record FROM employee_onboarding WHERE employee_id=?',id);
+        if(row)await audit(a.id,'ONBOARDING_VIEWED',id,{});
+        return reply(200,{profile:row?nativeAuth.unseal(row.record):null});
+      }
+      if(route==='/api/v1/employees/onboard'&&method==='POST'){
+        admin(a);
+        const v=await body(req),p=v.profile===undefined?null:D.onboarding(v.profile),x=values(p||v);
+        check(a.role==='SUPER_ADMIN'||x.role==='EMPLOYEE','Only Super Admin can assign HR Admin access.',403);
+        const id='EMP-'+crypto.randomUUID();
+        await tx(async ()=>{
+          check(!(await get('SELECT id FROM employees WHERE email=? OR auth_login_email=?',x.email,x.email)),'This email already has an employee account.',409);
+          if(p?.managerId)check(await get('SELECT id FROM employees WHERE id=? AND active=1',p.managerId),'Choose an active reporting manager.');
+          await run('INSERT INTO employees(id,name,email,role,department,designation,shift,monthly_gross,phone,probation_until) VALUES(?,?,?,?,?,?,?,?,?,?)',
+            id,x.name,x.email,x.role,x.department,x.designation,x.shift,x.gross,p?.phone||'',p?.probationUntil||null);
+          if(p){
+            for(const assetId of p.assetIds){
+              const item=await get('SELECT * FROM assets WHERE id=?',assetId);
+              check(item?.status==='Available','An asset is no longer available. Check the selection.',409);
+              const history=JSON.parse(item.history);
+              history.unshift({action:'assign',by:a.name,at:new Date(now()).toISOString(),note:'Employee onboarding'});
+              await run("UPDATE assets SET status='Assigned',employee_id=?,history=?,version=version+1 WHERE id=? AND status='Available'",id,JSON.stringify(history),assetId);
+              check((await get('SELECT employee_id FROM assets WHERE id=?',assetId))?.employee_id===id,'Asset assignment changed.',409);
+              await audit(a.id,'ASSET_ASSIGN',assetId,{employeeId:id});
+            }
+            await run('INSERT INTO employee_onboarding(employee_id,record) VALUES(?,?)',id,nativeAuth.seal(p));
+          }
+          await audit(a.id,'EMPLOYEE_CREATED',id,{name:x.name,role:x.role});
         });
-        const target = await get('SELECT * FROM employees WHERE id=?', id),
-          emailDelivery = await issueWelcome(a, target);
-        return reply(201, {
-          employee: await employee(target),
-          emailDelivery
-        });
+        const target=await get('SELECT * FROM employees WHERE id=?',id);
+        const emailDelivery=v.sendWelcome===false?{status:'DEFERRED',message:'Employee saved without sending sign-in details.'}:await issueWelcome(a,target);
+        return reply(201,{employee:await employee(target),emailDelivery});
       }
       const welcomeRoute = route.match(/^\/api\/v1\/employees\/([^/]+)\/welcome-email$/);
       if (welcomeRoute && method === 'POST') {
@@ -579,6 +609,7 @@ function createCloudBackend({
         await body(req);
         const target = await get('SELECT * FROM employees WHERE id=?', inviteRoute[1]);
         mayManage(a, target);
+        check(target.active,'This employee is offboarded.',409);
         check(!(await get('SELECT employee_id FROM accounts WHERE employee_id=?', target.id)), 'This employee already activated their account.', 409);
         const invitation = token();
         await tx(async () => {
@@ -666,7 +697,7 @@ function createCloudBackend({
       }
       if (route === '/api/v1/attendance/corrections' && method === 'POST') {
         const v = await body(req),
-          p = D.correction(v),
+          p = D.correction(v,{now:now(),shift:a.shift}),
           reason = D.reason(v.reason),
           id = crypto.randomUUID();
         await tx(async () => {
@@ -693,17 +724,19 @@ function createCloudBackend({
         await tx(async () => {
           const c = await get('SELECT * FROM corrections WHERE id=?', decision[1]);
           check(c, 'Correction not found.', 404);
-          mayManage(a, await get('SELECT * FROM employees WHERE id=?', c.employee_id));
+          const reviewer=await get('SELECT * FROM employees WHERE id=?',a.id);
+          check(reviewer?.active&&D.canReview(reviewer.role,a.id,await get('SELECT * FROM employees WHERE id=?',c.employee_id)),'An independent eligible administrator must review this correction.',403);
           check(c.status === 'PENDING_REVIEW' && c.version === Number(v.version), 'This request has already changed. Reload before deciding.', 409);
           const r = await get('SELECT * FROM attendance WHERE employee_id=? AND date=?', c.employee_id, c.date);
           if (v.decision === 'APPROVED') {
             check(!(await hr.fullLeave(c.employee_id, c.date)), 'This date has approved full-day leave. Resolve the leave before correcting attendance.', 409);
             check((r?.version || 0) === c.record_version, 'Attendance changed after this request. Ask the employee to resubmit.', 409);
-            const p = D.correction(JSON.parse(c.proposed)),
+            const p = D.correction(JSON.parse(c.proposed),{now:now()}),
               person = await get('SELECT * FROM employees WHERE id=?', c.employee_id),
-              inside = new Date(c.date + 'T' + p.clockIn + ':00+05:30').toISOString(),
-              outside = new Date(c.date + 'T' + p.clockOut + ':00+05:30').toISOString();
+              inside = p.checkInAt,
+              outside = p.checkOutAt;
             check(!(await get('SELECT id FROM attendance WHERE employee_id=? AND check_out IS NULL AND date<>?', c.employee_id, c.date)), 'Resolve the other open shift first.', 409);
+            check(!(await get('SELECT id FROM attendance WHERE employee_id=? AND date<>? AND check_in<? AND check_out>?',c.employee_id,c.date,outside,inside)),'The corrected shift overlaps another attendance record.',409);
             if (r) await run("UPDATE attendance SET check_in=?,check_out=?,mode=?,verification='MANUALLY_CORRECTED',version=version+1 WHERE id=?", inside, outside, p.workMode, r.id);else await run('INSERT INTO attendance(id,employee_id,date,check_in,check_out,mode,verification,shift) VALUES(?,?,?,?,?,?,?,?)', crypto.randomUUID(), c.employee_id, c.date, inside, outside, p.workMode, 'MANUALLY_CORRECTED', person.shift);
           }
           await run('UPDATE corrections SET status=?,decision_note=?,version=version+1 WHERE id=?', v.decision, note, c.id);

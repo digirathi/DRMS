@@ -45,10 +45,10 @@ function createSupabaseProxy({env=process.env,mailer,fetcher=fetch}={}){
    const context=requestContext(req),route=req.url.split('?')[0];
    if(route.startsWith('/api/internal/'))return reply(404,{success:false,message:'Route not found.'});
    if(req.url==='/api/v1/backend-status'&&req.method==='GET')return reply(200,{provider:'SUPABASE',projectRef:new URL(url).hostname.split('.')[0],emailConfigured:mailer.status().configured,workerError:lastWorkerError});
-   let body='';
+   let body='',size=0;req.setEncoding?.('utf8');
    for await(const chunk of req){
-    body+=chunk;
-    if(Buffer.byteLength(body)>(route.startsWith('/api/v1/profile/image')?1500000:32768))return reply(413,{success:false,message:'Request too large.'});
+    body+=chunk;size+=Buffer.byteLength(chunk);
+    if(size>(route==='/api/v1/employees/onboard'?11400000:route.startsWith('/api/v1/profile/image')?1500000:32768))return reply(413,{success:false,message:'Request too large.'});
    }
    const result=await upstream({...context,path:req.url,method:req.method,body});
    const headers={'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'};

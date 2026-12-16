@@ -23,7 +23,7 @@ Deno.serve(async request=>{
   connection=await sql.reserve();await connection.unsafe('set search_path = hrms_private, pg_catalog');
   const [credential]=await connection.unsafe('select secret_hash from hrms_private.gateway_settings where id=1');
   if(!credential||!matchesHash(gatewayToken,credential.secret_hash))return json(401,{success:false,message:'Gateway authentication required.'});
-  const raw=await request.text();if(new TextEncoder().encode(raw).length>1800000)return json(413,{success:false,message:'Request too large.'});const envelope=JSON.parse(raw);
+  const raw=await request.text();if(new TextEncoder().encode(raw).length>11600000)return json(413,{success:false,message:'Request too large.'});const envelope=JSON.parse(raw);
   if(typeof envelope.path!=='string'||!envelope.path.startsWith('/api/')||!['GET','POST','PUT','DELETE','HEAD'].includes(envelope.method))return json(400,{success:false,message:'Invalid API request.'});
   const status=envelope.mailStatus||{};const mailer={status:()=>({configured:status.configured===true,sender:status.sender||null,websiteUrl:status.websiteUrl||null,issues:Array.isArray(status.issues)?status.issues:[]}),publicOrigin:status.websiteUrl?new URL(status.websiteUrl).origin:null};
   db=createDatabase(connection);const nativeAuth=createNativeAuth({url,secretKey,publishableKey,gatewayToken});
@@ -32,6 +32,6 @@ Deno.serve(async request=>{
   let code=200,body='',headers:Record<string,string>={};const res={setHeader:(k:string,v:string)=>{headers[k]=v;},writeHead:(n:number,h:Record<string,string>)=>{code=n;headers={...headers,...h};},end:(v:string)=>{body=v||'';}};
   await core.handle(req,res);
   return json(200,{status:code,headers,body});
- }catch(e){console.error('HRMS request failed',{code:e?.code||'REQUEST_ERROR'});return json(503,{success:false,message:'Supabase could not complete this request. Retry shortly.'});}
+ }catch(e){const code=e&&typeof e==='object'&&'code' in e&&typeof e.code==='string'?e.code:'REQUEST_ERROR';console.error('HRMS request failed',{code});return json(503,{success:false,message:'Supabase could not complete this request. Retry shortly.'});}
  finally{if(db)await db.finish();if(connection)await connection.release();}
 });

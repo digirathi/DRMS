@@ -66,6 +66,7 @@ function openWorkflow(type, options = {}) {
     return;
   }
 
+  if(type==='onboard'&&!options.employeeId&&appState.backendUser&&!appState.isMockBypass&&window.LocalHRMS)return window.LocalHRMS.onboard();
   const previousDraft = type === "onboard" && options.resumeDraft !== false ? appState.onboardingDraft : null;
   if(type === 'holidayList' && !hasPermission('SETTINGS_UPDATE')) options = {...options,viewOnly:true};
   workflowState = {

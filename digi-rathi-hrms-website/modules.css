@@ -70,3 +70,11 @@
 .module-dialog th,.module-dialog td {padding:13px 14px;text-align:left;border-bottom:1px solid var(--line);font-size:13px;}
 .module-dialog th {color:var(--muted-text);background:var(--panel-soft);}
 .module-dialog td small {display:block;margin-top:4px;color:var(--muted-text);}
+
+.ob-steps { display:flex; flex-wrap:wrap; gap:6px; }
+.ob-steps button { font:inherit; font-size:12px; border:1px solid var(--line); border-radius:8px; color:inherit; background:var(--panel-soft); padding:7px 10px; cursor:pointer; }
+.ob-steps button:disabled { opacity:.65; cursor:default; }
+.ob-steps button[aria-current] { background:#1757b5; color:white; opacity:1; }
+.ob-review { overflow-wrap:anywhere; margin-bottom:24px; }
+.ob-review h3 { display:flex; justify-content:space-between; align-items:center; font-size:16px; }
+.ob-review button { margin:4px; }

@@ -13,15 +13,155 @@
     for(const c of data.corrections)if(c.status==='PENDING_REVIEW')data.records.filter(r=>r.employeeId===c.employee_id&&r.date===c.date).forEach(r=>r.correctionStatus='PENDING_REVIEW');
     employees.splice(0,employees.length,...data.employees);appState.currentEmployee=employees.find(x=>x.id===appState.backendUser.employeeCode);appState.attendanceHistory=data.records;appState.attendanceLatePolicy=data.policy;appState.officeSettings=data.office;appState.weekendSchedules=data.weekendSchedules;
     // Never carry sample leave, notifications or company values into a real session.
-    leaveStore.requests=data.hr?.requests||[];leaveStore.leaveTypes=data.hr?.leaveTypes||[];leaveStore.holidays=data.extra?.holidays||[];leaveStore.balances=data.hr?.balances||[];notifications.splice(0,notifications.length);appState.companySettings=null;appState.departments=[];
+    leaveStore.requests=data.hr?.requests||[];leaveStore.leaveTypes=data.hr?.leaveTypes||[];leaveStore.holidays=data.extra?.holidays||data.holidays||[];leaveStore.balances=data.hr?.balances||[];notifications.splice(0,notifications.length);appState.companySettings=null;appState.departments=[];
     applyAttendanceState(await apiRequest('/api/v1/attendance/today'));preview=null;
   }
   async function run(fn){if(busy)return;busy=true;try{await fn();}catch(err){showToast(err.message,'danger');const box=document.getElementById('lbStatus');if(box)box.textContent=err.message;}finally{busy=false;if(live())renderAll();}}
   function clockCard(){const p=person(),r={date:appState.attendanceDate,checkInAt:appState.clockInTime,checkOutAt:appState.clockOutTime,mode:appState.wfh?'WFH':'OFFICE'},s=E.attendance(r,{shiftValue:p?.shift,fullLeave:data?.hr?.absences.some(x=>x.employee_id===me().id&&x.date===E.companyDate())}),enabled=action=>!busy&&(action==='in'?s.canIn:s.canOut),b=(text,action,on,primary,ico)=>button(text,action,primary,'',ico).replace('<button ',`<button ${on?'':'disabled '} `);
     return `<section class="ew-card ew-clock" aria-label="My attendance"><header class="ew-clock-head"><div><span class="ew-eyebrow">My attendance · ${e(p?.name||me().name)}</span><h3>${e(p?.shift||'Shift not assigned')}</h3></div><span class="lb-live">${U.icon('database')}${data?.provider==='SUPABASE'?'Supabase connected':'Saved locally'}</span></header><div class="ew-time" id="lbDuration">${s.duration}</div><p class="ew-clock-caption">${s.state==='ACTIVE'?'Shift in progress':s.state==='COMPLETE'?'Shift completed':s.state==='MISSING_OUT'?'Missing clock-out · request a correction':s.state==='LEAVE'?'On approved full-day leave':'Ready for your workday'}</p><div class="ew-punches"><div><span>Clock-in</span><strong>${E.companyTime(r.checkInAt)}</strong></div><div><span>Clock-out</span><strong>${E.companyTime(r.checkOutAt)}</strong></div></div><div class="module-actions">${b('Clock in · WFO','in-office',enabled('in'),true,'building-2')}${b('Clock in · WFH','in-wfh',enabled('in'),false,'house')}${b('Clock out','out',enabled('out'),s.canOut,'log-out')}${button('Request correction','correction',false,'','square-pen')}</div><p class="ew-footnote">Company time · India. WFO requires the configured office checks. Punch times come from the server.</p><p id="lbStatus" class="lb-error" role="status"></p></section>`;
   }
-  function dashboard(){if(!live())return;const own=data?.records.filter(x=>x.employeeId===me().id)||[],pending=data?.corrections.filter(x=>x.employee_id===me().id&&x.status==='PENDING_REVIEW').length||0;document.getElementById('dashboard').innerHTML=`<div class="employee-workspace lb-stack"><header class="lb-title"><div><span class="ew-eyebrow">${data?.provider==='SUPABASE'?'DigiRathi HRMS':'Local HRMS'} · ${e(appState.role)}</span><h2>Hello, ${e(me().name.split(' ')[0])}</h2><p>${D.date(E.companyDate())} · ${data?.provider==='SUPABASE'?'Records are saved in Supabase.':'Attendance is saved in your local database.'}</p></div>${button('Refresh records','refresh',false,'','refresh-cw')}</header>${clockCard()}<div class="module-metrics">${[['Recorded days',own.length],['Pending corrections',pending],['Confirmed late days this month',window.employeeAttendancePolicySummary?.().lateDays||0]].map(([a,b])=>`<div class="module-metric"><span>${e(a)}</span><strong>${b}</strong></div>`).join('')}</div><section class="ap-card"><h3>Your next steps</h3><div class="module-actions">${button('Open attendance','attendance',true,'','calendar-clock')}${admin()?button('Manage employee accounts','employees',false,'','users'):''}</div><p class="lb-notice">Accounts, attendance policies, clock-ins and correction decisions are saved. Leave applications, review decisions and published salary slips are saved. Email delivery status is available in Settings.</p></section></div>`;}
-  function corrections(){let list=data?.corrections||[];if(!admin())list=list.filter(c=>c.employee_id===me().id);return `<section class="ap-card"><div class="lb-title"><div><h3>Correction requests</h3><p>Recorded attendance changes only after approval.</p></div>${button('New request','correction',true,'','plus')}</div>${list.length?table(['Employee / date','Requested times','Reason','Status','Action'],list.map(c=>{const target=employees.find(p=>p.id===c.employee_id);return [e(target?.name||c.employee_id)+'<small>'+D.date(c.date)+'</small>',e(c.proposed.clockIn+' – '+c.proposed.clockOut),e(c.reason),U.badge(c.status),c.status==='PENDING_REVIEW'&&D.canAdminister(appState.role,me().id,target)?button('Review','review',false,c.id,'clipboard-check'):e(c.decision_note||'Awaiting administrator review')];})):U.empty('No correction requests yet.')}</section>`;}
+  function companyOverview({awaitingLeave,awaitingCorrections,pendingBank,drafts}){
+    const now=Date.now(),today=E.companyDate(now),active=employees.filter(p=>p.status==='Active');
+    const holiday=leaveStore.holidays.find(h=>h.isActive!==false&&D.isoDate(h.date)===today);
+    const off=holiday||D.weekOff(today,data.weekendSchedules);
+    const punches=new Map(),fullLeave=new Set(),partialLeave=new Set();
+    const underReview=new Set(data.corrections.filter(c=>c.date===today&&c.status==='PENDING_REVIEW').map(c=>c.employee_id));
+    for(const r of data.records){
+      if(r.date!==today)continue;
+      if(r.status==='ON_LEAVE')fullLeave.add(r.employeeId);
+      else if(r.checkInAt||r.clockIn)punches.set(r.employeeId,r);
+    }
+    for(const r of data.hr.requests){
+      if(['APPROVED','CANCELLATION_REQUESTED'].includes(r.status)&&r.dates?.includes(today)){
+        (r.day_type==='FULL'?fullLeave:partialLeave).add(r.employee_id);
+      }
+    }
+    let office=0,home=0,late=0,absent=0,waiting=0,onLeave=0,halfDays=0;
+    for(const p of active){
+      const row=punches.get(p.id);
+      if(fullLeave.has(p.id)){onLeave++;continue;}
+      if(partialLeave.has(p.id))halfDays++;
+      if(!row){
+        if(!off&&!underReview.has(p.id)&&!partialLeave.has(p.id)){
+          const shift=E.shift(today,p.shift);
+          if(shift&&now>=shift.end)absent++;
+          else waiting++;
+        }
+        continue;
+      }
+      if(row.mode==='WFH')home++;
+      else office++;
+      if(!off&&!partialLeave.has(p.id)&&row.correctionStatus!=='PENDING_REVIEW'){
+        const status=P.dayStatus(row,data.policy||P.defaults,row.shift||p.shift);
+        if(status.complete&&status.late)late++;
+      }
+    }
+    const [year,month]=today.split('-').map(Number);
+    const cycle=data.hr.slips.filter(s=>Number(s.year)===year&&Number(s.month)===month);
+    const finalized=new Set(cycle.filter(s=>s.status==='FINALIZED').map(s=>s.employee_id));
+    const finalizedCount=active.filter(p=>finalized.has(p.id)).length;
+    const period=new Date(year,month-1,1).toLocaleDateString('en-GB',{month:'short',year:'numeric'});
+    let payroll='In progress';
+    if(!cycle.length)payroll='Not started';
+    else if(cycle.every(s=>s.status==='DRAFT'))payroll='Draft';
+    else if(finalizedCount===active.length&&finalizedCount>0&&cycle.every(s=>s.status==='FINALIZED'))payroll='Finalized';
+    const cards=[
+      ['Total employees',active.length,'Active accounts','users','primary','employees'],
+      ['Present today',office+home,off?'Day off · recorded punches':waiting+' yet to clock in','user-check','success','attendance'],
+      ['Absent today',absent,off?(holiday?.name||'Weekly day off'):'No clock-in by shift end','user-x','danger','attendance'],
+      ['On leave today',onLeave+halfDays,halfDays?onLeave+' full day · '+halfDays+' half day':'Approved full days','calendar-days','warning','leave'],
+      ['In office today',office,'Office clock-ins','building-2','primary','attendance'],
+      ['WFH today',home,'Remote clock-ins','house','primary','attendance'],
+      ['Late today',late,'Confirmed after clock-out','clock-3','warning','attendance'],
+      ['Payroll status',payroll,period+' · '+finalizedCount+'/'+active.length+' finalized','wallet',payroll==='Finalized'?'success':'primary','payroll']
+    ];
+    const queue=[
+      ['Pending leaves',awaitingLeave,'calendar-clock','leave-review'],
+      ['Attendance corrections',awaitingCorrections,'clock-alert','corrections'],
+      ['Salary drafts',drafts,'file-text','payroll']
+    ];
+    const shortcuts=[
+      ['Onboard employee','user-plus','local','onboard'],
+      ['Team attendance','calendar-check','admin','attendance'],
+      ['Manage employees','users','admin','employees'],
+      ['Prepare payroll','banknote','hr','prepare-payroll'],
+      ['Add holiday','calendar-plus','sb','holiday'],
+      ['View reports','chart-column','admin','reports']
+    ];
+    if(data.provider==='SUPABASE'&&data.extra){
+      queue.push(['Bank changes',pendingBank,'landmark','bank']);
+      shortcuts.push(['Employee directory','contact-round','admin','directory'],['Register asset','package-plus','sb','asset-new']);
+      const available=(data.extra.assets||[]).filter(a=>a.status==='Available').length;
+      const tickets=(data.extra.tickets||[]).filter(t=>['Open','In progress'].includes(t.status)).length;
+      shortcuts.push(['Available assets ('+available+')','package','admin','assets'],['Unresolved tickets ('+tickets+')','life-buoy','admin','tickets']);
+    }
+    const icon=(name,tone='primary')=>`<span class="sa-icon sa-${tone}" aria-hidden="true">${U.icon(name)}</span>`;
+    return `<section class="sa-stats" aria-label="Company overview">
+      ${cards.map(([label,value,detail,symbol,tone,action])=>`
+        <button type="button" class="sa-stat" data-admin-action="${action}">
+          ${icon(symbol,tone)}<span>${e(label)}</span>
+          <strong${typeof value==='string'?' class="sa-status"':''}>${e(value)}</strong>
+          <small>${e(detail)}</small>
+        </button>`).join('')}
+    </section>
+    <div class="sa-tools">
+      <section class="sa-panel"><h3>Quick actions</h3><div class="sa-shortcuts">
+        ${shortcuts.map(([label,symbol,source,action])=>`
+          <button type="button" data-${source}-action="${action}">${icon(symbol)}<span>${e(label)}</span>${U.icon('arrow-up-right')}</button>`).join('')}
+      </div></section>
+      <section class="sa-panel"><h3>Needs review</h3><div class="sa-queue">
+        ${queue.map(([label,count,symbol,action])=>`
+          <button type="button" data-${action==='leave-review'?'hr':'admin'}-action="${action}">${U.icon(symbol)}<span>${e(label)}</span><strong class="${count?'sa-warning':''}">${count}</strong>${U.icon('chevron-right')}</button>`).join('')}
+      </div></section>
+    </div>`;
+  }
+  document.addEventListener('click',event=>{
+    const action=event.target.closest('[data-admin-action]')?.dataset.adminAction;
+    if(!action||!live()||appState.role!=='Super Admin'||busy)return;
+    const destinations={corrections:'attendance',bank:'payroll'};
+    const view=destinations[action]||action;
+    if(!canAccess(view))return;
+    if(view==='attendance')viewAll=true;
+    setView(view);
+    if(action==='corrections')document.getElementById('lbCorrections')?.scrollIntoView();
+    if(action==='bank')document.getElementById('sbBankRequests')?.scrollIntoView();
+  });
+  function adminOverview(){
+    if(!admin()||!data)return '';
+    const staff=new Map(employees.map(p=>[p.id,p])),actor=me().id;
+    const eligible=id=>D.canReview(appState.role,actor,staff.get(id));
+    const awaitingLeave=data.hr.requests.filter(r=>['PENDING_APPROVAL','CANCELLATION_REQUESTED'].includes(r.status)&&eligible(r.employee_id)).length;
+    const awaitingCorrections=data.corrections.filter(r=>r.status==='PENDING_REVIEW'&&eligible(r.employee_id)).length;
+    const pendingBank=data.extra?.bankRequests?.filter(r=>r.status==='PENDING'&&eligible(r.employee_id)).length||0;
+    const drafts=data.hr.slips.filter(r=>r.status==='DRAFT').length;
+    if(appState.role==='Super Admin')return companyOverview({awaitingLeave,awaitingCorrections,pendingBank,drafts});
+    const metrics=[['Active employee accounts',employees.filter(p=>p.status==='Active').length],['Leave decisions',awaitingLeave],['Attendance corrections',awaitingCorrections]];
+    if(data.extra)metrics.push(['Bank changes to review',pendingBank]);
+    return `<section class="ap-card"><header class="lb-title"><div><h3>Administration overview</h3><p>Open the queue to review company records.</p></div></header>
+      ${U.metrics(metrics)}<div class="module-actions">${button('Review leave','open-leave',false,'','calendar-days')}${button('Review attendance','attendance',false,'','clipboard-check')}
+      ${button('Open payroll','open-payroll',false,'','banknote')}</div></section>`;
+  }
+  function dashboard(){
+    if(!live()||!data)return;
+    const user=me(),superAdmin=appState.role==='Super Admin',cloud=data.provider==='SUPABASE';
+    const own=data.records.filter(x=>x.employeeId===user.id);
+    const pending=data.corrections.filter(x=>x.employee_id===user.id&&x.status==='PENDING_REVIEW').length;
+    const personal=[['Recorded days',own.length],['Pending corrections',pending],['Confirmed late days this month',window.employeeAttendancePolicySummary?.().lateDays||0]];
+    document.getElementById('dashboard').innerHTML=`
+      <div class="employee-workspace lb-stack${superAdmin?' sa-dashboard':''}">
+        <header class="lb-title">
+          <div><span class="ew-eyebrow">${cloud?'DigiRathi HRMS':'Local HRMS'} · ${e(appState.role)}</span>
+            <h2>Hello, ${e(user.name.split(' ')[0])}</h2>
+            <p>${D.date(E.companyDate())} · ${superAdmin?'Company overview · India time':cloud?'Records are saved in Supabase.':'Attendance is saved in your local database.'}</p>
+          </div>${button('Refresh records','refresh',false,'','refresh-cw')}
+        </header>
+        ${superAdmin?adminOverview():''}
+        ${clockCard()}
+        <div class="module-metrics">${personal.map(([a,b])=>`<div class="module-metric"><span>${e(a)}</span><strong>${b}</strong></div>`).join('')}</div>
+        ${superAdmin?'':adminOverview()+`<section class="ap-card"><h3>Your next steps</h3><div class="module-actions">${button('Open attendance','attendance',true,'','calendar-clock')}${admin()?button('Manage employee accounts','employees',false,'','users'):''}</div><p class="lb-notice">Accounts, attendance policies, clock-ins and correction decisions are saved. Leave applications, review decisions and published salary slips are saved. Email delivery status is available in Settings.</p></section>`}
+      </div>`;
+  }
+  function corrections(){let list=data?.corrections||[];if(!admin())list=list.filter(c=>c.employee_id===me().id);return `<section id="lbCorrections" class="ap-card"><div class="lb-title"><div><h3>Correction requests</h3><p>Recorded attendance changes only after approval.</p></div>${button('New request','correction',true,'','plus')}</div>${list.length?table(['Employee / date','Requested times','Reason','Status','Action'],list.map(c=>{const target=employees.find(p=>p.id===c.employee_id);return [e(target?.name||c.employee_id)+'<small>'+D.date(c.date)+'</small>',e(c.proposed.clockIn+' – '+c.proposed.clockOut+(c.proposed.clockOutNextDay?' (next day)':'')),e(c.reason),U.badge(c.status),c.status==='PENDING_REVIEW'&&D.canReview(appState.role,me().id,target)?button('Review','review',false,c.id,'clipboard-check'):e(c.decision_note||'Awaiting administrator review')];})):U.empty('No correction requests yet.')}</section>`;}
   function attendance(){if(!live())return;const rows=(data?.records||[]).filter(r=>admin()&&viewAll||r.employeeId===me().id);document.getElementById('attendance').innerHTML=`<div class="lb-title"><div><h2>${viewAll&&admin()?'Team attendance':'My attendance'}</h2><p>Original punches and approved corrections · India time</p></div><div class="module-actions">${admin()?button(viewAll?'Show my records':'Show team records','toggle-records',false,'','users'):''}${button('Refresh records','refresh',false,'','refresh-cw')}</div></div>${renderAttendancePolicies()}<section class="ap-card"><h3>Attendance history</h3>${rows.length?table(['Employee','Date','Clock-in','Clock-out','Mode','Verification'],rows.map(r=>[e(employees.find(p=>p.id===r.employeeId)?.name||r.employeeId),D.date(r.date),e(E.companyTime(r.checkInAt)),e(E.companyTime(r.checkOutAt)),r.status==='ON_LEAVE'?'Leave':r.mode==='WFH'?'WFH':'WFO',e((r.verification||'').replaceAll('_',' '))])):U.empty('No attendance has been recorded yet.')}</section>${corrections()}`;}
   function welcomeStatus(status,errorCode){
     if(errorCode==='SMTP_AUTH_FAILED')return 'Gmail authentication failed';
@@ -32,6 +172,43 @@
     const issues=status?.issues||[];
     return issues.length?`<ul>${issues.map(issue=>`<li>${e(issue)}</li>`).join('')}</ul>`:'';
   }
+  function editEmployee(id){
+    const target=employees.find(p=>p.id===id);
+    if(!target||!D.canAdminister(appState.role,me().id,target))return;
+    const superAdmin=appState.role==='Super Admin';
+    const optionalDate=(label,key,value)=>U.field(label,key,value?D.date(value):'','text','placeholder="DD/MM/YYYY" inputmode="numeric" maxlength="10"');
+    U.dialog('Edit employee profile',target.name,`<div class="module-form">
+      ${U.field('Full name','name',target.name,'text','required minlength="2" maxlength="100"')}
+      ${U.field('Official email','email',target.email,'email',superAdmin?'required maxlength="254"':'readonly')}
+      ${U.field('Designation','designation',target.designation,'text','required maxlength="100"')}
+      ${U.field('Department','department',target.department,'text','required maxlength="100"')}
+      ${U.field('Assigned shift','shift',target.shift,'text','required maxlength="60"')}
+      ${U.field('Calling number','phone',target.phone||'','tel','maxlength="25"')}
+      ${U.field('Monthly gross salary (₹)','monthlyGross',target.monthlyGross,'number','required min="0" max="10000000" step="0.01"')}
+      ${superAdmin&&target.role!=='Super Admin'?U.select('Access role','role',[['EMPLOYEE','Employee'],['HR_ADMIN','HR Admin']],target.role==='HR Admin'?'HR_ADMIN':'EMPLOYEE'):''}
+      ${optionalDate('Probation through','probationUntil',target.probationUntil)}
+      ${optionalDate('Notice period from','noticeStart',target.noticeStart)}
+      ${optionalDate('Notice period through','noticeEnd',target.noticeEnd)}
+      ${U.area('Audit reason','reason','','required minlength="5" maxlength="500"')}</div>`,async v=>{
+      await apiRequest('/api/v1/employees/'+encodeURIComponent(id),{method:'PUT',body:JSON.stringify({...v,version:target.version})});
+      await reload();U.finish('Employee profile saved.');renderAll();
+    },'Save employee profile');
+  }
+  function accessActions(p){
+    if(appState.role!=='Super Admin'||p.id===me().id)return '';
+    return button(p.status==='Active'?'Offboard':'Reactivate',p.status==='Active'?'offboard':'reactivate',false,p.id,p.status==='Active'?'user-minus':'user-round-check');
+  }
+  function accountAccess(id,action){
+    const target=employees.find(p=>p.id===id);
+    if(!target)return showToast('Refresh the employee accounts and try again.','danger');
+    const [title,description]={OFFBOARD:['Offboard employee','Sign-in and existing sessions will end. Attendance, payroll and other HR records are retained.'],
+      REACTIVATE:['Reactivate employee','Restore sign-in and workspace access with this employee’s current role.']}[action];
+    U.dialog(title,target.name,U.details([['Employee',target.name],['Current access',target.role],['Status',target.status]])+
+      '<p class="lb-notice">'+e(description)+'</p>'+U.area('Audit reason','reason','','required minlength="5" maxlength="500"'),async v=>{
+      await apiRequest('/api/v1/employees/'+encodeURIComponent(id)+'/access',{method:'PUT',body:JSON.stringify({...v,action,version:target.version})});
+      await reload();U.finish('Account access updated for '+target.name+'.');renderAll();
+    },title);
+  }
   function accounts(){
     if(!live())return;
     const rows=employees.map(p=>[
@@ -39,24 +216,44 @@
       e(p.dept)+'<small>'+e(p.designation)+'</small>',
       e(p.role),
       e(p.shift),
-      p.accountState==='ACTIVE'?e(p.id===me().id?'Your active account':'Active account'):
+      e(new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',minimumFractionDigits:2}).format(p.monthlyGross)),
+      p.status!=='Active'?e('Offboarded'):p.accountState==='ACTIVE'?e(p.id===me().id?'Your active account':'Active account'):
         D.canAdminister(appState.role,me().id,p)?
           '<span class="lb-mail-status">'+e(welcomeStatus(p.mailDelivery?.status,p.mailDelivery?.error_code))+'</span>'+button('Resend welcome email','invite',false,p.id,'mail'):
-          e('Super Admin manages this account')
+          e('Super Admin manages this account'),
+      (D.canAdminister(appState.role,me().id,p)?button('Edit profile','edit-employee',false,p.id,'square-pen')+button('Onboarding record','onboarding-record',false,p.id,'file-text'):'')+accessActions(p)
     ]);
-    document.getElementById('employees').innerHTML=`<div class="lb-title"><div><h2>Employee accounts</h2><p>Onboarding emails sign-in details to the official email address. Employees change their password on first sign-in.</p></div><div class="module-actions">${button('Refresh delivery','refresh',false,'','refresh-cw')}${button('Onboard employee','onboard',true,'','user-plus')}</div></div><section class="ap-card">${table(['Employee','Department / designation','Access','Shift','Actions'],rows)}</section>`;
+    document.getElementById('employees').innerHTML=`<div class="lb-title"><div><h2>Employee accounts</h2><p>Onboarding emails sign-in details to the official email address. Employees change their password on first sign-in.</p></div><div class="module-actions">${button('Refresh delivery','refresh',false,'','refresh-cw')}${button('Onboard employee','onboard',true,'','user-plus')}</div></div><section class="ap-card">${table(['Employee','Department / designation','Access','Shift','Monthly gross','Sign-in','Account access'],rows)}</section>`;
   }
   async function payrollPreview(){const response=await apiRequest(`/api/v1/payroll/attendance-preview?month=${payMonth}&year=${payYear}`);preview=response;payroll();refreshIcons();}
   function payroll(){if(!live())return;const root=document.getElementById('payroll');if(!admin()){root.innerHTML=message('My payroll','Your monthly gross salary is '+cash(person()?.monthlyGross)+'. Published salary slips, detailed structures and bank records need the payroll backend integration.');return;}
     root.innerHTML=`<header class="lb-title"><div><h2>Attendance deduction preview</h2><p>Read-only draft estimate using saved attendance and the policy for this cycle.</p></div></header><section class="ap-card"><form id="lbPayrollPreview" class="lb-controls"><label>Month<select name="month">${Array.from({length:12},(_,i)=>`<option value="${i+1}" ${payMonth===i+1?'selected':''}>${new Date(2026,i,1).toLocaleDateString('en-GB',{month:'long'})}</option>`).join('')}</select></label><label>Year<input name="year" type="number" min="2020" max="2100" value="${payYear}"></label><button class="primary-button" type="submit">${U.icon('calculator')}Calculate preview</button></form><p class="lb-notice">Calendar-day formula: monthly gross ÷ calendar days × late loss-of-pay days. This preview does not finalize payroll, calculate taxes, publish salary slips or make payments.</p>${preview?table(['Employee','Monthly gross','Confirmed late days','Late loss-of-pay days','Late deduction'],preview.items.map(p=>[e(p.name),cash(p.monthlyGross),p.lateDays,p.deductionDays,cash(p.lateDeduction)])):U.empty('Choose a cycle to calculate saved attendance deductions.')}</section>`;
   }
-  function settings(){if(!live())return;document.getElementById('settings').innerHTML=message('Account & attendance settings','You are signed in as '+me().name+' ('+appState.role+'). Attendance policy and office verification are managed on the Attendance page by Super Admin.')+(admin()?`<section class="ap-card"><h3>Onboarding email</h3><p class="lb-notice">${data.emailStatus?.configured?'Gmail settings are present. Check delivery under Employee accounts.':'Set up Gmail on the HRMS server, then resend welcome emails from Employee accounts.'}</p>${mailConfigurationIssues(data.emailStatus)}${U.details([['Sender',data.emailStatus?.sender||'Not configured'],['Employee website',data.emailStatus?.websiteUrl||'Not configured']])}</section>`:'')+`<section class="ap-card"><div class="module-actions">${button('Open attendance settings','attendance',true,'','sliders-horizontal')}${button('Change login ID & password','credentials',false,'','key-round')}${button('Sign out','logout',false,'','log-out')}</div></section>`;}
+  function reviewerSettings(){
+    const owner=person();
+    if(appState.role!=='Super Admin'||!owner)return '';
+    const reviewer=employees.find(p=>p.id===owner.independentReviewerId);
+    return `<section class="ap-card"><div class="lb-title"><div><h3>Independent review</h3>
+      <p>Assign an HR Admin to review your own leave, attendance corrections, bank changes, and prepared salary slips. Company administration stays with Super Admin.</p>
+      <p>${reviewer?'Current reviewer · '+e(reviewer.name):'No reviewer assigned'}</p></div>
+      ${button('Choose HR reviewer','independent-reviewer',false,'','clipboard-check')}</div></section>`;
+  }
+  function chooseReviewer(){
+    const owner=person(),eligible=employees.filter(p=>p.role==='HR Admin'&&p.status==='Active'&&p.accountState==='ACTIVE');
+    const choices=[['','No reviewer'],...eligible.map(p=>[p.id,p.name])];
+    U.dialog('Choose an HR reviewer','The reviewer keeps HR Admin access. This assignment applies to your own requests.',U.select('HR reviewer','reviewerId',choices,owner.independentReviewerId||'')+
+      U.area('Audit reason','reason','','required minlength="5" maxlength="500"'),async v=>{
+      await apiRequest('/api/v1/settings/independent-reviewer',{method:'PUT',body:JSON.stringify({...v,version:owner.version})});
+      await reload();U.finish(v.reviewerId?'Independent HR reviewer saved.':'Independent HR reviewer removed.');renderAll();
+    },'Save reviewer');
+  }
+  function settings(){if(!live())return;document.getElementById('settings').innerHTML=message('Account & attendance settings','You are signed in as '+me().name+' ('+appState.role+'). Attendance policy and office verification are managed on the Attendance page by Super Admin.')+(admin()?`<section class="ap-card"><h3>Onboarding email</h3><p class="lb-notice">${data.emailStatus?.configured?'Gmail settings are present. Check delivery under Employee accounts.':'Set up Gmail on the HRMS server, then resend welcome emails from Employee accounts.'}</p>${mailConfigurationIssues(data.emailStatus)}${U.details([['Sender',data.emailStatus?.sender||'Not configured'],['Employee website',data.emailStatus?.websiteUrl||'Not configured']])}</section>`:'')+`<section class="ap-card"><div class="module-actions">${button('Open attendance settings','attendance',true,'','sliders-horizontal')}${button('Change login ID & password','credentials',false,'','key-round')}${button('Sign out','logout',false,'','log-out')}</div></section>`+reviewerSettings();}
   async function punch(mode){const body={mode};if(mode==='OFFICE'&&data.office.requireGps){const p=await requestCurrentPosition();body.position={latitude:p.coords.latitude,longitude:p.coords.longitude,accuracy:p.coords.accuracy,timestamp:p.timestamp};}await apiRequest('/api/v1/attendance/'+(mode==='OUT'?'clock-out':'clock-in'),{method:'POST',body:JSON.stringify(body)});await reload();showToast(mode==='OUT'?'Clock-out saved.':'Clock-in saved.');}
-  function correction(){U.dialog('Request attendance correction','Submit your own times for review. You cannot approve your own request.',`<div class="module-form">${U.dateField('Date','date',E.companyDate())}${U.field('Clock-in (24-hour)','clockIn','','time','required')}${U.field('Clock-out (24-hour)','clockOut','','time','required')}${U.select('Work mode','workMode',[['OFFICE','WFO'],['WFH','WFH']],'OFFICE')}${U.area('Reason','reason','','required minlength="5" maxlength="500"')}</div>`,async v=>{await apiRequest('/api/v1/attendance/corrections',{method:'POST',body:JSON.stringify(v)});await reload();U.finish('Correction request sent for review.');renderAll();},'Send correction request');}
-  function review(id){const c=data.corrections.find(c=>c.id===id);if(!c)throw Error('Reload this request.');U.dialog('Review attendance correction',employees.find(p=>p.id===c.employee_id)?.name||c.employee_id,U.details([['Date',D.date(c.date)],['Recorded',E.companyTime(c.original.checkInAt)+' – '+E.companyTime(c.original.checkOutAt)],['Requested',c.proposed.clockIn+' – '+c.proposed.clockOut],['Reason',c.reason]])+U.select('Decision','decision',[['APPROVED','Approve correction'],['REJECTED','Reject correction']])+U.area('Review reason','note','','required minlength="5" maxlength="500"'),async v=>{await apiRequest('/api/v1/attendance/corrections/'+id+'/decision',{method:'POST',body:JSON.stringify({...v,version:c.version})});await reload();U.finish('Correction '+v.decision.toLowerCase()+'.');renderAll();},'Save decision');}
+  function correction(){U.dialog('Request attendance correction','Submit your own times for review. You cannot approve your own request.',`<div class="module-form">${U.dateField('Date','date',E.companyDate())}${U.field('Clock-in (24-hour)','clockIn','','time','required')}${U.field('Clock-out (24-hour)','clockOut','','time','required')}<label class="hn-check"><input type="checkbox" name="clockOutNextDay"> Clock-out is on the next day</label>${U.select('Work mode','workMode',[['OFFICE','WFO'],['WFH','WFH']],'OFFICE')}${U.area('Reason','reason','','required minlength="5" maxlength="500"')}</div>`,async v=>{await apiRequest('/api/v1/attendance/corrections',{method:'POST',body:JSON.stringify({...v,clockOutNextDay:v.clockOutNextDay==='on'?true:undefined})});await reload();U.finish('Correction request sent for review.');renderAll();},'Send correction request');}
+  function review(id){const c=data.corrections.find(c=>c.id===id);if(!c)throw Error('Reload this request.');U.dialog('Review attendance correction',employees.find(p=>p.id===c.employee_id)?.name||c.employee_id,U.details([['Date',D.date(c.date)],['Recorded',E.companyTime(c.original.checkInAt)+' – '+E.companyTime(c.original.checkOutAt)],['Requested',c.proposed.clockIn+' – '+c.proposed.clockOut+(c.proposed.clockOutNextDay?' (next day)':'')],['Reason',c.reason]])+U.select('Decision','decision',[['APPROVED','Approve correction'],['REJECTED','Reject correction']])+U.area('Review reason','note','','required minlength="5" maxlength="500"'),async v=>{await apiRequest('/api/v1/attendance/corrections/'+id+'/decision',{method:'POST',body:JSON.stringify({...v,version:c.version})});await reload();U.finish('Correction '+v.decision.toLowerCase()+'.');renderAll();},'Save decision');}
   function emailResult(delivery,employee){
-    const title=delivery.status==='SENT'?'Welcome email accepted by Gmail':delivery.status==='PENDING'?'Welcome email queued':'Welcome email needs attention';
-    const next={SENT:'The employee can sign in using the email or employee ID and temporary password.',PENDING:'Use Refresh delivery in Employee accounts to check for Gmail acceptance.',NOT_CONFIGURED:'Check Settings → Onboarding email, then use Resend welcome email.'};
+    const title=delivery.status==='DEFERRED'?'Employee saved':delivery.status==='SENT'?'Welcome email accepted by Gmail':delivery.status==='PENDING'?'Welcome email queued':'Welcome email needs attention';
+    const next={DEFERRED:'Use Resend welcome email when the employee is ready to sign in.',SENT:'The employee can sign in using the email or employee ID and temporary password.',PENDING:'Use Refresh delivery in Employee accounts to check for Gmail acceptance.',NOT_CONFIGURED:'Check Settings → Onboarding email, then use Resend welcome email.'};
     U.dialog(title,delivery.message,U.details([
       ['Employee',employee?.name||'Employee'],
       ['Employee ID',employee?.id||'—'],
@@ -65,26 +262,142 @@
       ['Next step',next[delivery.status]||'Correct the delivery issue, then use Resend welcome email.']
     ])+'<p class="lb-notice">A temporary password expires after 24 hours. Resending issues a new temporary password.</p>');
   }
+  const stages=D.onboardingSteps;
+  const staffLabel=id=>employees.find(x=>x.id===id)?.name||id;
+  const assetLabel=id=>{
+    const item=data.extra?.assets?.find(x=>x.id===id);
+    return item?item.name+' · '+item.serial:id;
+  };
+  function onboardingSummary(p,saved=false){
+    return stages.map(([title,fields],i)=>{
+      const rows=fields.map(([key,label,type])=>{
+        const v=p[key];
+        if(v==null||v==='')return [label,'Not provided'];
+        if(type==='file'||type==='image')return [label,v.name];
+        if(type==='manager')return [label,staffLabel(v)];
+        if(key==='role')return [label,D.accessRole(v)];
+        if(!saved&&['accountNumber','aadhaarNumber','panNumber'].includes(key))return [label,'•••• '+v.slice(-4)];
+        return [label,type==='date'?D.date(v):v];
+      });
+      if(i===3)rows.push(['Monthly gross (₹)',p.monthlyGross.toFixed(2)],['After manual deductions (₹)',(p.monthlyGross-p.manualDeductions).toFixed(2)]);
+      if(i===5)rows.push(['Assigned inventory',p.assetIds.map(assetLabel).join(', ')||'None']);
+      return `<section class="ob-review"><h3>${title} ${saved?'':`<button type="button" class="secondary-button" data-step="${i}">Edit</button>`}</h3>${U.details(rows)}
+        ${saved?fields.filter(([key,,type])=>['file','image'].includes(type)&&p[key]).map(([key,label])=>`<button type="button" class="secondary-button" data-attachment="${key}">Download ${label}</button>`).join(''):''}</section>`;
+    }).join('');
+  }
+  async function viewOnboarding(id){
+    const {profile}=await apiRequest('/api/v1/employees/'+encodeURIComponent(id)+'/onboarding',{signal:AbortSignal.timeout(30000)});
+    U.dialog('Onboarding record',staffLabel(id)+' · '+id,profile?onboardingSummary(profile,true):'<p>No detailed onboarding record was saved for this account.</p>');
+    document.querySelectorAll('#moduleDialog [data-attachment]').forEach(b=>b.onclick=()=>{
+      const file=profile[b.dataset.attachment],link=document.createElement('a');
+      link.download=file.name;
+      link.href=URL.createObjectURL(new Blob([Uint8Array.from(atob(file.base64),c=>c.charCodeAt(0))],{type:'application/octet-stream'}));
+      link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+    });
+  }
   async function onboard(){
+    if(!live()||!admin())return;
+    const actor=me().id;
     const status=await apiRequest('/api/v1/settings/email-status');
-    U.dialog('Onboard employee','Send login details to the Employee or HR Admin email address.',
-      `<div class="lb-mail-notice ${status.configured?'ready':'pending'}">${U.icon(status.configured?'mail-check':'mail-warning')}<div>
-        <strong>${status.configured?'Gmail settings are present':'Gmail is not configured'}</strong>
-        <p>${status.configured?'The app will attempt delivery to the official email address below.':'You can save the account now. Set up Gmail on the HRMS server before resending the welcome email.'}</p>
-        ${mailConfigurationIssues(status)}
-      </div></div><div class="module-form">${U.field('Full name','name','','text','required minlength="2" maxlength="100"')}${U.field('Official email','email','','email','required')}${U.field('Department','department','General','text','required maxlength="100"')}${U.field('Designation','designation','','text','required maxlength="100"')}${U.field('Shift','shift','09:00 AM - 06:00 PM','text','required')}${U.field('Monthly gross salary (₹)','monthlyGross','0','number','required min="0" max="10000000" step="0.01"')}${appState.role==='Super Admin'?U.select('Type of access','role',[['EMPLOYEE','Employee'],['HR_ADMIN','HR Admin']]):'<input type="hidden" name="role" value="EMPLOYEE"><p>Access: Employee</p>'}</div>
-      <p class="lb-notice">The email contains the employee ID, sign-in email, website link and a temporary password. The employee sets a new password on first sign-in.</p>`,
-      async v=>{
-        const r=await apiRequest('/api/v1/employees/onboard',{method:'POST',body:JSON.stringify(v),signal:AbortSignal.timeout(30000)});
-        await reload();
-        U.finish('Employee saved. '+welcomeStatus(r.emailDelivery.status,r.emailDelivery.errorCode)+'.');
-        renderAll();
-        emailResult(r.emailDelivery,r.employee);
-      },status.configured?'Create account & send email':'Create account');
+    const p={role:'EMPLOYEE',shift:'09:00 AM - 06:00 PM',joiningDate:E.companyDate(),assetIds:[],hra:0,specialAllowance:0,otherEarnings:0,manualDeductions:0};
+    const names=[...stages.map(([title])=>title),'Review & create'];
+    const notes=[
+      'Use a 10-digit mobile number. Photos and documents together can total up to 8 MB.',
+      'Enter the person to contact in an emergency.',
+      'DRMS generates the employee ID and activates the account on creation. Shifts may end the following day.',
+      'Enter monthly amounts in rupees. Payroll uses gross earnings. The breakdown and deductions are saved in this record.',
+      'Optional. Complete all bank fields except UPI if adding an account. These details stay in the onboarding record and do not change approved payroll banking.',
+      'Select available inventory to assign on creation. You can also record other equipment in the notes.',
+      'Optional. Upload PDF, JPG or PNG documents and a PDF, DOC or DOCX resume. Total limit including photo is 8 MB.',
+      status.configured?'Choose whether to send sign-in details now or later.':'Email is not configured. Save the account and resend the welcome email after setup.'
+    ];
+    const inventory=data.extra?.assets?.filter(a=>a.status==='Available')||[];
+    function field([key,label,type='text',optional]){
+      const v=p[key]??'',caption=label+(optional?' (optional)':'');
+      if(key==='role')return appState.role==='Super Admin'?U.select(label,key,[['EMPLOYEE','Employee'],['HR_ADMIN','HR Admin']],v):'<p>Access · Employee</p>';
+      if(Array.isArray(type))return U.select(label,key,type,v);
+      if(type==='manager')return U.select(caption,key,[['','No reporting manager'],...employees.filter(x=>x.status==='Active').map(x=>[x.id,x.name+' · '+x.id])],v);
+      if(type==='area')return U.area(caption,key,v,(optional?'':'required ')+'maxlength="1200"');
+      if(type==='date')return U.field(caption,key,v?D.date(v):'','text',(optional?'':'required ')+'placeholder="DD/MM/YYYY" maxlength="10"');
+      if(type==='image'||type==='file'){
+        const accept=type==='image'?'.jpg,.jpeg,.png':key==='resumeUpload'?'.pdf,.doc,.docx':'.pdf,.png,.jpg,.jpeg';
+        return `<label>${caption}<input type="file" name="${key}" accept="${accept}">${v?`<span>${e(v.name)} <button type="button" data-remove="${key}">Remove</button></span>`:''}</label>`;
+      }
+      const extra=type==='number'?'min="0" max="10000000" step="0.01"':type==='tel'?'pattern="[0-9]{10}" maxlength="10"':type==='email'?'maxlength="254"':key==='department'?'list="obDepartments" maxlength="100"':'maxlength="100"';
+      return U.field(caption,key,v,type,(optional?'':'required ')+extra);
+    }
+    function draw(step){
+      const review=step===stages.length;
+      const nav=names.map((n,i)=>`<button type="button" data-step="${i}" ${i>=step?'disabled':''} ${i===step?'aria-current="step"':''}>${i+1}. ${n}</button>`).join('');
+      let html=review?onboardingSummary(D.onboarding(p)):'<div class="module-form">'+stages[step][1].map(field).join('')+'</div>';
+      if(step===2)html+='<datalist id="obDepartments">'+U.options([...new Set(employees.map(x=>x.department).filter(Boolean))])+'</datalist>';
+      if(step===3)html+='<p class="lb-notice" id="obPay" aria-live="polite"></p>';
+      if(step===5)html+=inventory.length?inventory.map(x=>`<p><label><input type="checkbox" name="assets" value="${e(x.id)}" ${p.assetIds.includes(x.id)?'checked':''}> ${e(assetLabel(x.id))}</label></p>`).join(''):'<p>No available inventory.</p>';
+      if(review)html+=mailConfigurationIssues(status)+(status.configured?'<p><label><input type="checkbox" name="sendWelcome" checked> Send welcome email to the official address now</label></p>':'')+'<label><input required type="checkbox" name="confirm"> I verified the official email address, access and employee details.</label>';
+      let saving=false;
+      U.dialog('Onboard employee · '+names[step],`Step ${step+1} of ${names.length}`,`<nav class="ob-steps" aria-label="Onboarding steps">${nav}</nav><p class="lb-notice">${notes[step]}</p>${html}`,
+        async (_,form)=>{
+          if(saving)return;
+          saving=true;
+          try{
+            D.requireValue(live()&&admin()&&actor===me().id&&D.canAssignAccess(appState.role,p.role),'Your access changed. Reopen onboarding.');
+            if(!review){
+              await capture(form);
+              D.onboarding(p,step);
+              if(form.isConnected&&form.closest('dialog').open)draw(step+1);
+              return;
+            }
+            const profile=D.onboarding(p);
+            const r=await apiRequest('/api/v1/employees/onboard',{method:'POST',body:JSON.stringify({profile,sendWelcome:!!form.elements.sendWelcome?.checked}),signal:AbortSignal.timeout(60000)});
+            U.finish('Employee saved.');
+            try{await reload();renderAll();}catch{showToast('Employee saved. Refresh to update the list.');}
+            emailResult(r.emailDelivery,r.employee);
+          }finally{saving=false;}
+        },review?'Create account':'Next');
+      const modal=document.getElementById('moduleDialog'),form=modal.querySelector('form');
+      modal.scrollTop=0;
+      form.autocomplete='off';
+      if(step)form.querySelector('footer').insertAdjacentHTML('afterbegin',`<button type="button" class="secondary-button" data-step="${step-1}">Back</button>`);
+      async function capture(form){
+        const values=new FormData(form);
+        if(step===5)p.assetIds=values.getAll('assets');
+        for(const [key,value] of values){
+          if(value instanceof File){
+            if(!value.name)continue;
+            D.requireValue(value.size>0&&value.size<=8388608,'Choose a non-empty file up to 8 MB.');
+            p[key]={name:value.name,base64:await new Promise((resolve,reject)=>{
+              const reader=new FileReader();
+              reader.onload=()=>resolve(reader.result.split(',')[1]);
+              reader.onerror=()=>reject(Error('Could not read '+value.name));
+              reader.readAsDataURL(value);
+            })};
+          }else if(key!=='assets')p[key]=value.trim();
+        }
+      }
+      form.querySelectorAll('[data-step],[data-remove]').forEach(b=>b.onclick=async()=>{
+        if(saving)return;
+        saving=true;
+        try{
+          if(!review)await capture(form);
+          if(b.dataset.remove)delete p[b.dataset.remove];
+          if(form.isConnected&&modal.open)draw(Number(b.dataset.step??step));
+        }catch(err){modal.querySelector('.module-error').textContent=err.message;}
+        finally{saving=false;}
+      });
+      if(step===3){
+        form.oninput=()=>{
+          const v=new FormData(form),gross=['basicSalary','hra','specialAllowance','otherEarnings'].reduce((sum,k)=>sum+Number(v.get(k)),0);
+          form.querySelector('#obPay').textContent='Monthly gross ₹'+gross.toFixed(2)+' · After manual deductions ₹'+(gross-Number(v.get('manualDeductions'))).toFixed(2);
+        };
+        form.oninput();
+      }
+      form.querySelector('input:not([type=hidden]),select,textarea')?.focus({preventScroll:true});
+    }
+    draw(0);
   }
 
   function credentials(){const user=appState.backendUser;U.dialog('Login ID & password','Changes apply to your own account. Other sessions will be signed out.',`<div class="module-form">${U.field('Login ID','loginId',user.loginId||'','text','minlength="3" maxlength="64" autocomplete="username"')}<label>Current password<input name="currentPassword" type="password" required autocomplete="current-password" maxlength="128"></label><label>New password (optional)<input name="newPassword" type="password" minlength="12" maxlength="128" autocomplete="new-password"></label><label>Confirm new password<input name="confirm" type="password" minlength="12" maxlength="128" autocomplete="new-password"></label><p class="lb-notice">Leave both new-password fields blank to change only your login ID. Your contact email and employee record stay linked to this account.</p></div>`,async v=>{if(v.newPassword)D.requireValue(v.newPassword===v.confirm,'Passwords do not match.');const user=await apiRequest('/api/v1/auth/credentials',{method:'PUT',body:JSON.stringify(v)});await hydrateAuthenticatedApp(user);showToast('Login details updated. Other sessions have been signed out.');},'Save login details');}
-  const actions={credentials,refresh:async()=>{await reload();showToast('Records refreshed.');},'in-office':()=>punch('OFFICE'),'in-wfh':()=>punch('WFH'),out:()=>punch('OUT'),correction,review,onboard,invite:async id=>{const r=await apiRequest('/api/v1/employees/'+id+'/welcome-email',{method:'POST',body:'{}',signal:AbortSignal.timeout(30000)});await reload();emailResult(r.emailDelivery,employees.find(p=>p.id===id));},'toggle-records':()=>{viewAll=!viewAll;attendance();},attendance:()=>setView('attendance'),employees:()=>setView('employees'),logout:async()=>{await apiRequest('/api/v1/auth/logout',{method:'POST',body:'{}'});location.reload();}};
+  const actions={'onboarding-record':viewOnboarding,credentials,'open-leave':()=>setView('leave'),'open-payroll':()=>setView('payroll'),'edit-employee':editEmployee,offboard:id=>accountAccess(id,'OFFBOARD'),reactivate:id=>accountAccess(id,'REACTIVATE'),'independent-reviewer':chooseReviewer,refresh:async()=>{await reload();showToast('Records refreshed.');},'in-office':()=>punch('OFFICE'),'in-wfh':()=>punch('WFH'),out:()=>punch('OUT'),correction,review,onboard,invite:async id=>{const r=await apiRequest('/api/v1/employees/'+id+'/welcome-email',{method:'POST',body:'{}',signal:AbortSignal.timeout(30000)});await reload();emailResult(r.emailDelivery,employees.find(p=>p.id===id));},'toggle-records':()=>{viewAll=!viewAll;attendance();},attendance:()=>setView('attendance'),employees:()=>setView('employees'),logout:async()=>{await apiRequest('/api/v1/auth/logout',{method:'POST',body:'{}'});location.reload();}};
   document.addEventListener('click',event=>{const b=event.target.closest('[data-local-action]');if(!b)return;run(()=>actions[b.dataset.localAction]?.(b.dataset.id));});
   document.addEventListener('submit',event=>{if(event.target.id!=='lbPayrollPreview')return;event.preventDefault();const v=Object.fromEntries(new FormData(event.target));payMonth=Number(v.month);payYear=Number(v.year);run(payrollPreview);});
   for(const [name,renderer] of Object.entries({renderDashboard:dashboard,renderAttendance:attendance,renderEmployees:accounts,renderPayroll:payroll,renderPayrollSuite:payroll,renderSettings:settings})){const original=window[name];window[name]=function(...args){return live()?renderer():original?.apply(this,args);};}
@@ -105,7 +418,7 @@
     form.addEventListener('submit',async event=>{event.preventDefault();const v=Object.fromEntries(new FormData(form)),b=event.submitter;b.disabled=true;try{D.requireValue(v.password===v.confirm,'Passwords do not match.');const user=await apiRequest(activation?'/api/v1/accounts/activate':'/api/v1/setup',{method:'POST',silentAuth:true,body:JSON.stringify(activation?{token:activation,password:v.password}:{name:v.name,email:v.email,loginId:v.loginId,password:v.password})});form.reset();history.replaceState({},'','/');await hydrateAuthenticatedApp(user);}catch(err){form.querySelector('#lbSetupError').textContent=err.message;}finally{b.disabled=false;}});
   }
   window.connectBackend=async()=>{if(isResetPasswordRoute()){showResetPassword();document.body.classList.remove('auth-pending');return;}const activation=new URLSearchParams(location.search).get('activate');if(activation){document.body.classList.remove('auth-pending');setupForm(activation);return;}try{const setup=await apiRequest('/api/v1/setup',{silentAuth:true});appState.backendProvider=setup.provider||'LOCAL';if(setup.required){showLogin('Create the first Super Admin account.');setupForm();return;}await hydrateAuthenticatedApp(await apiRequest('/api/v1/auth/me',{silentAuth:true}));}catch(err){showLogin(err.message==='Please login again.'?'Sign in with your employee account.':err.message);}};
-  window.LocalHRMS={data,reload};
+  window.LocalHRMS={data,reload,onboard:()=>run(onboard)};
   setInterval(()=>{if(!live())return;const duration=document.getElementById('lbDuration');if(duration)duration.textContent=E.attendance({date:appState.attendanceDate,checkInAt:appState.clockInTime,checkOutAt:appState.clockOutTime},{shiftValue:person()?.shift}).duration;},1000);
 })();
 

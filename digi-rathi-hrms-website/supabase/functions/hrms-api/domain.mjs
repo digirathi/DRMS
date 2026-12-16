@@ -17,7 +17,23 @@ const exported={AttendancePolicy:P};
   function reason(value,min=5){const text=String(value||'').trim();requireValue(text.length>=min&&text.length<=500,`Enter ${min}–500 characters for the reason or feedback.`);return text;}
   function time(value){const m=String(value||'').trim().match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);if(!m)return null;let h=+m[1],n=+m[2];if(n>59||h>23||m[3]&&(h<1||h>12))return null;if(m[3])h=h%12+(m[3].toUpperCase()==='PM'?12:0);return h*60+n;}
   const clock=n=>`${String(Math.floor(n/60)).padStart(2,'0')}:${String(n%60).padStart(2,'0')}`;
-  function correction(values){const day=isoDate(values.date),start=time(values.clockIn),end=time(values.clockOut);requireValue(day,'Enter a valid date in DD/MM/YYYY format.');requireValue(day<=isoDate(new Date()),'Attendance corrections cannot be future dated.');requireValue(start!==null&&end!==null,'Enter valid clock-in and clock-out times.');requireValue(end>start,'Clock-out must be after clock-in on the same day.');requireValue(Date.parse(day+'T'+clock(end)+':00+05:30')<=Date.now(),'Corrections cannot propose future punch times in company time.');requireValue(['OFFICE','WFH'].includes(values.workMode),'Choose Office or Work from home.');return {...values,date:day,clockIn:clock(start),clockOut:clock(end),reason:reason(values.reason),workingHours:`${String(Math.floor((end-start)/60)).padStart(2,'0')}h ${String((end-start)%60).padStart(2,'0')}m`};}
+  function correction(values,{now=Date.now(),shift=''}={}){
+    const day=isoDate(values.date),start=time(values.clockIn),end=time(values.clockOut);
+    requireValue(day,'Enter a valid date in DD/MM/YYYY format.');
+    requireValue(day<=P.companyDate(now),'Attendance corrections cannot be future dated.');
+    requireValue(start!==null&&end!==null,'Enter valid clock-in and clock-out times.');
+    const shiftTimes=String(shift).match(/\d{1,2}:\d{2}(?:\s*[AP]M)?/gi)||[];
+    const overnightShift=shiftTimes.length===2&&time(shiftTimes[1])<time(shiftTimes[0]);
+    const clockOutNextDay=values.clockOutNextDay===true||(values.clockOutNextDay==null&&end<start&&overnightShift);
+    const minutes=end-start+(clockOutNextDay?1440:0);
+    requireValue(minutes>0&&minutes<=1440,'Clock-out must be after clock-in and within 24 hours. Select next-day clock-out for an overnight correction.');
+    const inside=Date.parse(day+'T'+clock(start)+':00+05:30'),outside=inside+minutes*60000;
+    requireValue(outside<=now,'Corrections cannot propose future punch times in company time.');
+    requireValue(['OFFICE','WFH'].includes(values.workMode),'Choose Office or Work from home.');
+    return {...values,date:day,clockIn:clock(start),clockOut:clock(end),clockOutNextDay,checkInAt:new Date(inside).toISOString(),
+      checkOutAt:new Date(outside).toISOString(),reason:reason(values.reason),
+      workingHours:String(Math.floor(minutes/60)).padStart(2,'0')+'h '+String(minutes%60).padStart(2,'0')+'m'};
+  }
   function decideCorrection(request,decision,note,version,record){
     requireValue(request.version===version&&request.status==='PENDING_REVIEW','This request has already changed. Reopen it before making a decision.');
     requireValue(['APPROVED','REJECTED','MORE_INFO_REQUIRED'].includes(decision),'Choose a valid decision.');note=reason(note);
@@ -106,7 +122,98 @@ const exported={AttendancePolicy:P};
     const actor=adminRole(role),protectedRole=['HR_ADMIN','SUPER_ADMIN'].includes(adminRole(target.role));
     return actor==='SUPER_ADMIN'||actor==='HR_ADMIN'&&!protectedRole&&String(target.id)!==String(actorId);
   }
-  const api={accessRole,accessPermissions,canAssignAccess,adminRole,canAdminister,requireValue,isoDate,date,reason,time,clock,correction,decideCorrection,assetTransition,ticketTransition,structure,weekOff,lwpDays,payroll};
+  function employeeProfile(v,old){
+    const validateText=(value,label)=>{const text=String(value??'').trim();requireValue(text.length>=2&&text.length<=100,'Enter '+label+' with 2–100 characters.');return text;};
+    const fieldDate=(key,stored)=>{const value=v[key]??stored;if(!value)return null;const result=isoDate(value);requireValue(result,'Enter a valid employment date.');return result;};
+    const email=String(v.email??old.email).trim().toLowerCase(),shift=String(v.shift??old.shift).trim(),phone=String(v.phone??old.phone??'').trim(),gross=Number(v.monthlyGross??old.monthly_gross);
+    const times=shift.match(/\d{1,2}:\d{2}(?:\s*[AP]M)?/gi);
+    requireValue(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)&&email.length<=254,'Enter a valid official email.');
+    requireValue(times?.length===2&&times.every(x=>time(x)!==null)&&time(times[0])!==time(times[1])&&shift.length<=60,'Enter a valid shift, for example 09:00 AM - 06:00 PM.');
+    requireValue(/^[+\d\s()-]{0,25}$/.test(phone),'Enter a valid calling number.');
+    requireValue(Number.isFinite(gross)&&gross>=0&&gross<=10000000,'Enter a valid monthly gross salary.');
+    const probationUntil=fieldDate('probationUntil',old.probation_until),noticeStart=fieldDate('noticeStart',old.notice_start),noticeEnd=fieldDate('noticeEnd',old.notice_end);
+    requireValue(!noticeEnd||noticeStart&&noticeStart<=noticeEnd,'Enter a notice start on or before the notice end date.');
+    return {name:validateText(v.name??old.name,'full name'),designation:validateText(v.designation??old.designation,'designation'),
+      department:validateText(v.department??old.department,'department'),phone,gross,email,shift,role:v.role||old.role,probationUntil,noticeStart,noticeEnd};
+  }
+  const canReviewOwner=(role,actorId,target)=>Boolean(actorId&&target&&String(actorId)!==String(target.id)&&adminRole(role)==='HR_ADMIN'&&
+    adminRole(target.role)==='SUPER_ADMIN'&&String(target.independentReviewerId??target.independent_reviewer_id)===String(actorId));
+  const canReview=(role,actorId,target)=>String(actorId)!==String(target?.id)&&(canAdminister(role,actorId,target)||canReviewOwner(role,actorId,target));
+  // Both APIs use the same field list and rules as the signed-in wizard.
+  const onboardingSteps=[
+    ['Personal details',[
+      ['name','Full name'],['dateOfBirth','Date of birth','date'],['gender','Gender',['Prefer not to say','Female','Male','Non-binary']],
+      ['phone','Mobile number','tel'],['personalEmail','Personal email','email'],['currentAddress','Current address','area'],['permanentAddress','Permanent address','area'],
+      ['profilePhoto','Profile photo','image',true]]],
+    ['Emergency contact',[
+      ['emergencyContactName','Contact name'],['emergencyRelationship','Relationship'],['emergencyMobile','Emergency mobile','tel'],['emergencyAlternateMobile','Alternate mobile','tel',true]]],
+    ['Employment & access',[
+      ['email','Official email','email'],['department','Department'],['designation','Designation'],['managerId','Reporting manager','manager',true],
+      ['role','Type of access',['EMPLOYEE','HR_ADMIN']],['employmentType','Employment type',['Full-time','Intern','Contract']],
+      ['joiningDate','Joining date','date'],['probationUntil','Probation end date','date',true],['shift','Shift']]],
+    ['Salary',[
+      ['basicSalary','Basic salary','number'],['hra','HRA','number'],['specialAllowance','Special allowance','number'],
+      ['otherEarnings','Other earnings','number'],['manualDeductions','Manual deductions','number']]],
+    ['Bank details',[
+      ['bankName','Bank name','text',true],['accountHolderName','Account holder','text',true],['accountNumber','Account number','text',true],
+      ['ifscCode','IFSC code','text',true],['branchName','Branch name','text',true],['upiId','UPI ID','text',true]]],
+    ['Assets',[['assetNotes','Equipment, asset IDs, serial numbers and notes','area',true]]],
+    ['Documents',[
+      ['aadhaarNumber','Aadhaar number','text',true],['panNumber','PAN number','text',true],
+      ['aadhaarUpload','Aadhaar card','file',true],['panUpload','PAN card','file',true],['resumeUpload','Resume','file',true],['educationUpload','Educational certificates','file',true]]]
+  ];
+  function onboarding(input,through=6){
+    const p={};
+    let bytes=0;
+    for(const [,fields] of onboardingSteps.slice(0,through+1)){
+      for(const [key,label,type,optional] of fields){
+        const raw=input[key];
+        if(raw==null||raw===''){requireValue(optional,'Enter '+label+'.');continue;}
+        if(type==='file'||type==='image'){
+          const {name,base64}=raw;
+          requireValue(typeof name==='string'&&name.length<=160&&typeof base64==='string'&&base64.length%4===0&&/^[A-Za-z0-9+/]+={0,2}$/.test(base64),'Invalid '+label+' file.');
+          const ext=name.split('.').pop().toLowerCase();
+          const magic={jpg:'/9j/',jpeg:'/9j/',png:'iVBORw0KGgo',pdf:'JVBER',doc:'0M8R4KGx',docx:'UEsDB'};
+          const allowed=type==='image'?['jpg','jpeg','png']:key==='resumeUpload'?['pdf','doc','docx']:['jpg','jpeg','png','pdf'];
+          requireValue(allowed.includes(ext)&&base64.startsWith(magic[ext]),'Check the format of '+label+'.');
+          bytes+=base64.length;
+          requireValue(bytes<=11200000,'Attachments must total 8 MB or less.');
+          p[key]={name,base64};continue;
+        }
+        let v=String(raw).trim();
+        requireValue(v&&v.length<=(type==='area'?1200:type==='email'?254:100),'Check '+label+'.');
+        if(Array.isArray(type))requireValue(type.includes(v),'Choose a valid '+label+'.');
+        if(type==='date'){v=isoDate(v);requireValue(v,'Enter a valid '+label+'.');}
+        if(type==='tel')requireValue(/^\d{10}$/.test(v),label+' must have 10 digits.');
+        if(type==='email')requireValue(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v),'Check '+label+'.');
+        if(type==='number'){requireValue(/^\d+(\.\d{1,2})?$/.test(v)&&+v<=10000000,'Check '+label+'.');v=Number(v);}
+        p[key]=v;
+      }
+    }
+    requireValue(p.name.length>=2,'Enter the full name.');
+    if(through>=2){
+      requireValue(p.joiningDate>p.dateOfBirth,'Joining date must be after date of birth.');
+      requireValue(!p.probationUntil||p.probationUntil>=p.joiningDate,'Probation cannot end before joining.');
+      const times=p.shift.match(/\d{1,2}:\d{2}(?:\s*[AP]M)?/gi);
+      requireValue(times?.length===2&&times.every(t=>P.time(t)!==null)&&P.time(times[0])!==P.time(times[1]),'Enter a shift such as 09:00 AM - 06:00 PM.');
+    }
+    if(through>=3){
+      p.monthlyGross=Number((p.basicSalary+p.hra+p.specialAllowance+p.otherEarnings).toFixed(2));
+      requireValue(p.monthlyGross<=10000000&&p.manualDeductions<=p.monthlyGross,'Check gross salary and deductions.');
+    }
+    if(onboardingSteps[4][1].some(([k])=>p[k])){
+      requireValue(p.bankName&&p.accountHolderName&&p.branchName&&/^\d{9,18}$/.test(p.accountNumber),'Complete the bank details with a 9–18 digit account number.');
+      p.ifscCode=(p.ifscCode||'').toUpperCase();
+      requireValue(/^[A-Z]{4}0[A-Z0-9]{6}$/.test(p.ifscCode),'Check the IFSC code.');
+    }
+    if(p.aadhaarNumber)requireValue(/^\d{12}$/.test(p.aadhaarNumber),'Enter 12 Aadhaar digits.');
+    if(p.panNumber){p.panNumber=p.panNumber.toUpperCase();requireValue(/^[A-Z]{5}\d{4}[A-Z]$/.test(p.panNumber),'Check the PAN number.');}
+    const ids=input.assetIds||[];
+    requireValue(Array.isArray(ids)&&ids.length<=50&&ids.every(id=>typeof id==='string'&&id.length<=100)&&new Set(ids).size===ids.length,'Check selected assets.');
+    p.assetIds=ids;
+    return p;
+  }
+  const api={onboardingSteps,onboarding,employeeProfile,canReview,canReviewOwner,accessRole,accessPermissions,canAssignAccess,adminRole,canAdminister,requireValue,isoDate,date,reason,time,clock,correction,decideCorrection,assetTransition,ticketTransition,structure,weekOff,lwpDays,payroll};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.HRDomain=api;
 })(exported);
 export default exported.HRDomain;

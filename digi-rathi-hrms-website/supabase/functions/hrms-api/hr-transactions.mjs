@@ -59,7 +59,7 @@ function createHR({
   };
   const person = async id => await get('SELECT * FROM employees WHERE id=?', id);
   const sa = a => check(a.role === 'SUPER_ADMIN', 'Only Super Admin can manage leave policies or finalize salary slips.', 403);
-  const manage = async (a, id) => check(D.canAdminister(a.role, a.id, await person(id)), 'Only Super Admin can review administrator records. You cannot review your own leave.', 403);
+  async function manage(a,id){const actor=await person(a.id);check(actor?.active&&D.canReview(actor.role,actor.id,await person(id)),'An independent eligible administrator must review this leave.',403);}
   const types = async () => (await all('SELECT * FROM leave_types')).map(r => ({
     ...JSON.parse(r.payload),
     id: r.id,
@@ -78,23 +78,25 @@ function createHR({
     dates: JSON.parse(r.dates)
   });
   const requests = async () => (await all('SELECT * FROM leave_requests ORDER BY created_at DESC')).map(mapRequest);
-  const balance = async (id, type, year) => {
-    const b = (await get('SELECT * FROM leave_balances WHERE employee_id=? AND type_id=? AND year=?', id, type, year)) || {
-      employee_id: id,
-      type_id: type,
-      year,
-      opening: 0,
-      used: 0,
-      version: 0
-    };
-    const hold = (await get("SELECT COALESCE(SUM(days),0) AS n FROM leave_requests WHERE employee_id=? AND type_id=? AND year=? AND status='PENDING_APPROVAL'", id, type, year)).n;
-    return {
-      ...b,
-      reserved: hold,
-      available: b.opening - b.used - hold
-    };
-  };
+  async function balance(id,type,year){
+    const stored=await get('SELECT * FROM leave_balances WHERE employee_id=? AND type_id=? AND year=?',id,type,year);
+    const b=stored||{employee_id:id,type_id:type,year,opening:0,used:0,adjustments:0,carry_days:0,carry_expires:null,version:0};
+    const pending=(await get("SELECT COALESCE(SUM(days),0) AS n FROM leave_requests WHERE employee_id=? AND type_id=? AND year=? AND status='PENDING_APPROVAL'",id,type,year)).n;
+    let carryUnused=0,expiredCarry=0;
+    if(b.carry_days){
+      const items=await all("SELECT dates,day_type,created_at FROM leave_requests WHERE employee_id=? AND type_id=? AND year=? AND status IN ('PENDING_APPROVAL','APPROVED','CANCELLATION_REQUESTED')",id,type,year);
+      const usedBeforeExpiry=items.filter(r=>P.companyDate(Date.parse(r.created_at))<=b.carry_expires).reduce((sum,r)=>sum+JSON.parse(r.dates).filter(d=>d<=b.carry_expires).length*(r.day_type==='FULL'?1:0.5),0);
+      carryUnused=Math.max(0,b.carry_days-usedBeforeExpiry);
+      if(today()>b.carry_expires)expiredCarry=carryUnused;
+    }
+    return {...b,reserved:pending,carryUnused:carryUnused-expiredCarry,expiredCarry,available:b.opening+b.adjustments+b.carry_days-expiredCarry-b.used-pending};
+  }
   const fullLeave = async (id, day) => !!(await get('SELECT request_id FROM leave_absence WHERE employee_id=? AND date=?', id, day));
+ async function canViewSlip(a,row){
+    if(a.role==='SUPER_ADMIN')return true;
+    if(row.status==='DRAFT')return D.canReviewOwner(a.role,a.id,await person(row.employee_id));
+    return row.employee_id===a.id||a.role==='HR_ADMIN'&&D.canAdminister(a.role,a.id,await person(row.employee_id));
+  }
   async function bootstrap(a) {
     const visible = r => a.role !== 'EMPLOYEE' || r.employee_id === a.id;
     return {
@@ -102,14 +104,14 @@ function createHR({
       requests: (await requests()).filter(visible),
       balances: await asyncMap((await all('SELECT * FROM leave_balances')).filter(visible), async b => await balance(b.employee_id, b.type_id, b.year)),
       absences: (await all('SELECT * FROM leave_absence')).filter(visible),
-      slips: (await asyncFilter(await all('SELECT id,employee_id,year,month,status,version,finalized_at FROM salary_slips ORDER BY year DESC,month DESC'), async r => r.employee_id === a.id || a.role === 'SUPER_ADMIN' || a.role === 'HR_ADMIN' && D.canAdminister(a.role, a.id, await person(r.employee_id)))).filter(r => r.status === 'FINALIZED' || a.role === 'SUPER_ADMIN'),
+      slips: (await asyncFilter(await all('SELECT id,employee_id,year,month,status,version,finalized_at,snapshot FROM salary_slips ORDER BY year DESC,month DESC'), async r=>await canViewSlip(a,r))).map(({snapshot,...r})=>{if(r.status!=='DRAFT')return r;const s=JSON.parse(snapshot);return {...r,employeeName:s.employeeName,net:s.net,reviewed:s.attendanceReviewed&&s.reviewedStatutory&&s.unresolved===0};}),
       notificationSettings: await notifications.settings(),
       emails: await notifications.list(a)
     };
   }
   async function event(r, kind, review = false) {
     const employee = await person(r.employee_id);
-    const recipients = review ? (await all("SELECT * FROM employees WHERE active=1 AND role<>'EMPLOYEE'")).filter(x => x.id !== employee.id && D.canAdminister(x.role, x.id, employee)) : [employee];
+    const recipients = review ? (await all("SELECT * FROM employees WHERE active=1 AND role<>'EMPLOYEE'")).filter(x => D.canReview(x.role,x.id,employee)) : [employee];
     await notifications.queue(`leave:${r.id}:${r.version}:${kind}`, review ? 'LEAVE_REVIEW' : kind, recipients, {
       employeeName: employee.name,
       leaveName: JSON.parse(r.policy_snapshot).name,
@@ -144,53 +146,71 @@ function createHR({
     for (const k of ['maxLeavesAllowedInMonth', 'continuousLeavesAllowed']) check(p[k] === null || Number.isFinite(p[k]) && p[k] > 0 && p[k] <= 366, 'Enter a positive cap or leave it unlimited.');
     for (const k of ['weekendsBetweenLeave', 'holidaysBetweenLeave']) check(['NOT_CONSIDERED', 'CONSIDERED'].includes(p[k]), 'Choose whether to count weekends and holidays.');
     check(p.creditableOnAccrualBasis === false && p.accrualFrequency === 'YEARLY' && p.accrualAmount === 0, 'Only annual lump-sum allocation is supported.');
-    check(p.encashmentEnabled === false && p.carryForwardEnabled === false, 'Encashment and carry forward require a separate reviewed adjustment; keep these disabled.');
+    check(typeof p.encashmentEnabled==='boolean'&&typeof p.carryForwardEnabled==='boolean','Choose valid encashment and carry-forward settings.');
     check(Number.isFinite(p.negativeBalanceLimit) && p.negativeBalanceLimit <= 0 && p.negativeBalanceLimit >= -366, 'Invalid negative balance limit.');
     check(!p.applyLeavesForNextYearTill || D.isoDate(p.applyLeavesForNextYearTill), 'Choose a valid next-year application cutoff.');
     return p;
   }
-  async function apply(a, v) {
-    const p = (await types()).find(t => t.id === v.typeId && t.active);
-    check(p, 'Choose an active leave policy.');
-    const start = D.isoDate(v.startDate),
-      end = D.isoDate(v.endDate),
-      year = Number(start?.slice(0, 4));
-    check(start && end && start <= end && start.slice(0, 4) === end.slice(0, 4), 'Choose dates in one calendar year, with end on or after start.');
-    check(['FULL', 'FIRST_HALF', 'SECOND_HALF'].includes(v.dayType), 'Choose full day or half day.');
-    check(v.dayType === 'FULL' || start === end, 'Half-day requests must be for a single date.');
-    const diff = Math.round((Date.parse(start) - Date.parse(today())) / 86400000);
-    check(year >= Number(today().slice(0, 4)) && year <= Number(today().slice(0, 4)) + 1, 'Choose the current or next leave year.');
-    if (year > Number(today().slice(0, 4))) check(p.applyLeavesForNextYearTill && today() <= p.applyLeavesForNextYearTill, 'This policy is not open for next-year applications.');
-    if (diff < 0) check(p.backdatedLeavesAllowed && -diff <= p.backdatedAllowedUpToDays, 'The selected date is outside the backdated application window.');else if (diff > 0) check(p.futureDatedLeavesAllowed && diff >= p.futureDatedAllowedAfterDays, 'The selected date does not meet the future leave notice period.');
-    const dates = [];
-    for (let day = start; day <= end; day = new Date(Date.parse(day) + 86400000).toISOString().slice(0, 10)) if ((p.weekendsBetweenLeave === 'CONSIDERED' || !D.weekOff(day, await weekend())) && (p.holidaysBetweenLeave === 'CONSIDERED' || !(await holidays()).some(h => h.date === day))) dates.push(day);
-    const days = dates.length * (v.dayType === 'FULL' ? 1 : .5);
-    check(days > 0, 'The selected period has no chargeable working days.');
-    check(!p.continuousLeavesAllowed || days <= p.continuousLeavesAllowed, 'This application exceeds the consecutive leave limit.');
-    const reason = D.reason(v.reason);
-    return await tx(async () => {
-      const existing = (await requests()).filter(r => r.employee_id === a.id && reserved.includes(r.status));
-      for (const r of existing) if (r.dates.some(d => dates.includes(d))) check(v.dayType !== 'FULL' && r.day_type !== 'FULL' && v.dayType !== r.day_type, 'These dates overlap an existing leave request.', 409);
-      if (p.maxLeavesAllowedInMonth) for (const m of new Set(dates.map(d => d.slice(0, 7)))) {
-        const used = existing.filter(r => r.type_id === p.id).reduce((s, r) => s + r.dates.filter(d => d.startsWith(m)).length * (r.day_type === 'FULL' ? 1 : .5), 0);
-        check(used + dates.filter(d => d.startsWith(m)).length * (v.dayType === 'FULL' ? 1 : .5) <= p.maxLeavesAllowedInMonth, 'This application exceeds the monthly leave limit.');
+  async function apply(actor,v,manual=false){
+    const start=D.isoDate(v.startDate),end=D.isoDate(v.endDate),year=Number(start?.slice(0,4));
+    check(start&&end&&start<=end&&start.slice(0,4)===end.slice(0,4),'Choose dates in one calendar year, with end on or after start.');
+    check(['FULL','FIRST_HALF','SECOND_HALF'].includes(v.dayType),'Choose full day or half day.');
+    check(v.dayType==='FULL'||start===end,'Half-day requests must be for a single date.');
+    const reason=D.reason(v.reason),subjectId=manual?v.employeeId:actor.id;
+    return await tx(async()=>{
+      const subject=await person(subjectId),reviewer=manual?await person(actor.id):null;
+      if(manual)check(reviewer?.active&&reviewer.role==='SUPER_ADMIN'&&D.canReview(reviewer.role,reviewer.id,subject),'An independent Super Admin must record this absence.',403);
+      check(subject?.active,'Choose an active employee.',409);
+      const p=(await types()).find(t=>t.id===v.typeId&&t.active);
+      check(p,'Choose an active leave policy.');
+      const current=today(),currentYear=Number(current.slice(0,4));
+      const diff=Math.round((Date.parse(start)-Date.parse(current))/86400000);
+      check(year>=currentYear&&year<=currentYear+1,'Choose the current or next leave year.');
+      if(year>currentYear)check(p.applyLeavesForNextYearTill&&current<=p.applyLeavesForNextYearTill,'This policy is not open for next-year applications.');
+      if(diff<0)check(p.backdatedLeavesAllowed&&-diff<=p.backdatedAllowedUpToDays,'The selected date is outside the backdated application window.');
+      else if(diff>0)check(p.futureDatedLeavesAllowed&&diff>=p.futureDatedAllowedAfterDays,'The selected date does not meet the future leave notice period.');
+      const schedules=await weekend(),holidayDates=new Set((await holidays()).map(h=>h.date)),dates=[];
+      for(let day=start;day<=end;day=new Date(Date.parse(day)+86400000).toISOString().slice(0,10)){
+        if((p.weekendsBetweenLeave==='CONSIDERED'||!D.weekOff(day,schedules))&&(p.holidaysBetweenLeave==='CONSIDERED'||!holidayDates.has(day)))dates.push(day);
       }
-      if (p.isPaid) {
-        const b = await balance(a.id, p.id, year);
-        check(b.version > 0, 'Ask Super Admin to assign this annual leave policy first.');
-        check(b.available - days >= (p.negativeLeavesAllowed ? p.negativeBalanceLimit : 0), 'Not enough available leave balance.');
+      const weight=v.dayType==='FULL'?1:0.5,days=dates.length*weight;
+      check(days>0,'The selected period has no chargeable working days.');
+      check(!p.continuousLeavesAllowed||days<=p.continuousLeavesAllowed,'This application exceeds the consecutive leave limit.');
+      check(p.allowedUnderProbation||!subject.probation_until||start>subject.probation_until,'This policy excludes leave dates during probation.');
+      check(p.allowedUnderNoticePeriod||!subject.notice_start||end<subject.notice_start||subject.notice_end&&start>subject.notice_end,'This policy excludes leave dates during the notice period.');
+      const existing=(await requests()).filter(r=>r.employee_id===subjectId&&reserved.includes(r.status));
+      for(const r of existing)if(r.dates.some(day=>dates.includes(day))){
+        check(v.dayType!=='FULL'&&r.day_type!=='FULL'&&v.dayType!==r.day_type,'These dates overlap an existing leave request.',409);
       }
-      const id = crypto.randomUUID();
-      await run('INSERT INTO leave_requests(id,employee_id,type_id,start_date,end_date,day_type,days,year,is_paid,status,reason,created_at,policy_snapshot,dates) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)', id, a.id, p.id, start, end, v.dayType, days, year, p.isPaid ? 1 : 0, 'PENDING_APPROVAL', reason, new Date(now()).toISOString(), JSON.stringify(p), JSON.stringify(dates));
-      await log(a, 'LEAVE_SUBMITTED', id, {
-        days,
-        start,
-        end
-      });
-      const r = await get('SELECT * FROM leave_requests WHERE id=?', id);
-      await event(r, 'LEAVE_SUBMITTED');
-      await event(r, 'LEAVE_REVIEW', true);
-      return await success(r, 'application submitted', p.isPaid ? `${days} day(s) reserved until review.` : 'Unpaid leave; no paid balance reserved.');
+      if(p.maxLeavesAllowedInMonth)for(const month of new Set(dates.map(d=>d.slice(0,7)))){
+        const used=existing.filter(r=>r.type_id===p.id).reduce((sum,r)=>sum+r.dates.filter(d=>d.startsWith(month)).length*(r.day_type==='FULL'?1:0.5),0);
+        check(used+dates.filter(d=>d.startsWith(month)).length*weight<=p.maxLeavesAllowedInMonth,'This application exceeds the monthly leave limit.');
+      }
+      const b=p.isPaid?await balance(subjectId,p.id,year):null;
+      if(b){
+        check(b.version>0,'Ask Super Admin to assign this annual leave policy first.');
+        const eligible=b.carry_expires?dates.filter(day=>day<=b.carry_expires).length*weight:0;
+        const unavailable=Math.max(0,b.carryUnused-eligible);
+        check(b.available-unavailable-days>=(p.negativeLeavesAllowed?p.negativeBalanceLimit:0),'Not enough available leave balance.');
+      }
+      if(manual&&v.dayType==='FULL')for(const day of dates){
+        check(!(await get('SELECT id FROM attendance WHERE employee_id=? AND date=?',subjectId,day)),'Attendance punches already exist on '+D.date(day)+'.',409);
+      }
+      const preview={employeeName:subject.name,start,end,days,available:b?.available??null,after:b?b.available-days:null,balanceVersion:b?.version||0,policyVersion:p.version};
+      if(manual&&v.preview===true)return preview;
+      if(manual)check(v.days===days&&v.balanceVersion===preview.balanceVersion&&v.available===preview.available&&v.policyVersion===p.version,'The absence or balance changed. Preview it again.',409);
+      const id=crypto.randomUUID(),status=manual?'APPROVED':'PENDING_APPROVAL';
+      await run('INSERT INTO leave_requests(id,employee_id,type_id,start_date,end_date,day_type,days,year,is_paid,status,reason,created_at,policy_snapshot,dates) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        id,subjectId,p.id,start,end,v.dayType,days,year,p.isPaid?1:0,status,reason,new Date(now()).toISOString(),JSON.stringify(p),JSON.stringify(dates));
+      if(manual){
+        if(b)await run('UPDATE leave_balances SET used=used+?,version=version+1 WHERE employee_id=? AND type_id=? AND year=?',days,subjectId,p.id,year);
+        if(v.dayType==='FULL')for(const day of dates)await run('INSERT INTO leave_absence VALUES(?,?,?)',subjectId,day,id);
+      }
+      await log(actor,manual?'MANUAL_LEAVE_RECORDED':'LEAVE_SUBMITTED',id,{employeeId:subjectId,days,start,end,...(manual?{reason,paidBalanceChange:b?-days:0}:{})});
+      const saved=await get('SELECT * FROM leave_requests WHERE id=?',id);
+      await event(saved,manual?'LEAVE_APPROVED':'LEAVE_SUBMITTED');
+      if(!manual)await event(saved,'LEAVE_REVIEW',true);
+      return await success(saved,manual?'absence recorded':'application submitted',b?days+' paid day(s) '+(manual?'used.':'reserved until review.'):'Unpaid leave. No paid balance change.');
     });
   }
   async function decide(a, id, v) {
@@ -221,7 +241,10 @@ function createHR({
       });
       const saved = await get('SELECT * FROM leave_requests WHERE id=?', id);
       await event(saved, r.status === 'CANCELLATION_REQUESTED' && status === 'APPROVED' ? 'LEAVE_CANCELLATION_REJECTED' : 'LEAVE_' + status);
-      return await success(saved, status.toLowerCase().replaceAll('_', ' '), r.is_paid ? `${Math.abs(delta)} paid day(s) ${delta < 0 ? 'restored' : delta > 0 ? 'used' : 'changed'}; reservation released.` : 'No paid balance change.');
+      const cancelled=r.status==='CANCELLATION_REQUESTED';
+      const action=cancelled?(status==='CANCELLED'?'cancellation approved':'cancellation rejected'):status.toLowerCase();
+      const effect=!r.is_paid?'No paid balance change.':cancelled?(delta<0?Math.abs(delta)+' paid day(s) restored.':'Original leave stays approved and the balance is unchanged.'):r.days+' paid day(s) '+(delta>0?'used.':'released from reservation.');
+      return await success(saved,action,effect);
     });
   }
   async function cancel(a, id, v) {
@@ -244,7 +267,7 @@ function createHR({
       const saved = await get('SELECT * FROM leave_requests WHERE id=?', id);
       await event(saved, 'LEAVE_' + status);
       if (status === 'CANCELLATION_REQUESTED') await event(saved, 'LEAVE_REVIEW', true);
-      return await success(saved, status === 'CANCELLED' ? 'cancelled' : 'cancellation requested', restored ? `${restored} day(s) restored.` : r.status === 'PENDING_APPROVAL' ? 'Reserved days released.' : 'Balance stays used until cancellation is approved.');
+      return await success(saved, status === 'CANCELLED' ? 'cancelled' : 'cancellation requested', restored ? `${restored} day(s) restored.` : r.status==='PENDING_APPROVAL'?(r.is_paid?r.days+' paid day(s) released from reservation.':'No paid balance change.'):r.is_paid?'Balance stays used until cancellation is approved.':'No paid balance change.');
     });
   }
   const money = (v, name) => {
@@ -254,7 +277,7 @@ function createHR({
   };
   async function calculation(id, year, month, v) {
     const emp = await person(id);
-    check(emp && emp.active, 'Choose an active employee.');
+    check(emp,'Choose an employee.');
     const period = `${year}-${String(month).padStart(2, '0')}`,
       p = await policyAt(period + '-01'),
       rows = await all('SELECT * FROM attendance WHERE employee_id=? AND date LIKE ? ORDER BY date', id, period + '%'),
@@ -329,8 +352,9 @@ function createHR({
       reviewedStatutory: v.reviewedStatutory === true,
       attendanceReviewed: v.attendanceReviewed === true
     };
+    const employee={id:emp.id,name:emp.name,designation:emp.designation,department:emp.department,shift:emp.shift,monthlyGross:emp.monthly_gross,structureId:emp.structure_id};
     const signature = crypto.createHash('sha256').update(JSON.stringify({
-      emp,
+      employee,
       company,
       structure,
       rows,
@@ -350,6 +374,41 @@ function createHR({
     ...r,
     snapshot: JSON.parse(r.snapshot)
   });
+  function payrollCycle(v){
+    const year=Number(v.year),month=Number(v.month);
+    check(Number.isInteger(year)&&year>=2020&&year<=2100&&Number.isInteger(month)&&month>=1&&month<=12,'Choose a valid payroll cycle.');
+    check(String(year)+'-'+String(month).padStart(2,'0')<=today().slice(0,7),'Future salary slips cannot be prepared.');
+    return {year,month};
+  }
+  async function saveDraft(a,v,year,month,skipExisting=false){
+    const existing=await get('SELECT * FROM salary_slips WHERE employee_id=? AND year=? AND month=?',v.employeeId,year,month);
+    if(existing&&skipExisting)return null;
+    check(existing?.status!=='FINALIZED','This salary slip is already finalized.',409);
+    check(Number(v.version||0)===(existing?.version||0),'This draft changed. Reload before saving.',409);
+    const c=await calculation(v.employeeId,year,month,v),id=existing?.id||crypto.randomUUID();
+    await run('INSERT INTO salary_slips(id,employee_id,year,month,snapshot,signature) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET snapshot=excluded.snapshot,signature=excluded.signature,version=salary_slips.version+1',
+      id,v.employeeId,year,month,JSON.stringify(c.snapshot),c.signature);
+    await audit(a.id,'SALARY_DRAFT_SAVED',id,{employeeId:v.employeeId,year,month});
+    return id;
+  }
+  async function finalizeSlip(a,id,version,cycle=null){
+    const actor=await person(a.id);
+    check(actor?.active,'Only an active eligible administrator can finalize salary slips.',403);
+    const row=await get('SELECT * FROM salary_slips WHERE id=?',id);
+    check(row,'Salary slip not found.',404);
+    check(row.employee_id!==a.id&&(actor.role==='SUPER_ADMIN'||D.canReviewOwner(actor.role,actor.id,await person(row.employee_id))),'An independent eligible administrator must finalize this salary slip.',403);
+    check(row.status==='DRAFT'&&row.version===Number(version),'This salary slip changed or was already finalized.',409);
+    check(!cycle||row.year===cycle.year&&row.month===cycle.month,'The selected draft belongs to another payroll cycle.',409);
+    const snapshot=JSON.parse(row.snapshot),fresh=await calculation(row.employee_id,row.year,row.month,snapshot);
+    check(fresh.signature===row.signature,snapshot.employeeName+': attendance, leave, employee details or policies changed. Refresh and review this draft.',409);
+    check(snapshot.attendanceReviewed&&snapshot.reviewedStatutory,snapshot.employeeName+': review attendance and statutory deductions before finalizing.');
+    check(snapshot.unresolved===0,snapshot.employeeName+': resolve pending leave decisions, attendance corrections and missing clock-outs before finalizing.',409);
+    await run("UPDATE salary_slips SET status='FINALIZED',version=version+1,finalized_at=?,finalized_by=? WHERE id=?",new Date(now()).toISOString(),a.id,row.id);
+    await audit(a.id,'SALARY_SLIP_FINALIZED',row.id,{employeeId:row.employee_id,year:row.year,month:row.month});
+    await notifications.queue('payslip:'+row.id,'PAYSLIP_READY',[await person(row.employee_id)],{
+      year:row.year,month:row.month,path:'/?view=payroll&slip='+encodeURIComponent(row.id)
+    });
+  }
   async function handle({
     route,
     method,
@@ -397,6 +456,64 @@ function createHR({
       reply(200, await (action[2] === 'decision' ? decide : cancel)(a, action[1], await body()));
       return true;
     }
+    if(route==='/api/admin/leave/manual'&&method==='POST'){
+      const v=await body();
+      reply(v.preview===true?200:201,await apply(a,v,true));
+      return true;
+    }
+    if(route==='/api/admin/leave/audit'&&method==='GET'){
+      sa(a);
+      const before=Number(url.searchParams.get('before')||0);
+      check(Number.isSafeInteger(before)&&before>=0,'Choose a valid audit page.');
+      const rows=before?await all('SELECT * FROM LeaveAuditLog WHERE id<? ORDER BY id DESC LIMIT 51',before)
+        :await all('SELECT * FROM LeaveAuditLog ORDER BY id DESC LIMIT 51');
+      reply(200,{entries:rows.slice(0,50).map(r=>({...r,detail:JSON.parse(r.detail)})),next:rows.length>50?rows[49].id:null});
+      return true;
+    }
+    if(route==='/api/admin/leave/balance-movement'&&method==='POST'){
+      sa(a);
+      const v=await body(),year=Number(v.year),days=Number(v.days),reason=D.reason(v.reason);
+      check(['CREDIT','DEBIT','ENCASH','CARRY_FORWARD'].includes(v.action),'Choose a balance action.');
+      check(Number.isInteger(year)&&year>=2020&&year<=2100,'Choose a valid balance year.');
+      check(Number.isFinite(days)&&days>0&&days<=366&&Math.abs(Math.round(days*100)-days*100)<1e-8,'Enter a positive number of days (up to two decimals).');
+      const result=await tx(async()=>{
+        const subject=await person(v.employeeId),actor=await person(a.id);
+        check(actor?.active&&actor.role==='SUPER_ADMIN','Only Super Admin can adjust leave balances.',403);
+        check(subject,'Choose an employee.');
+        check(D.canReview(actor.role,actor.id,subject),'An independent Super Admin must adjust this employee’s own balance.',403);
+        const p=(await types()).find(x=>x.id===v.typeId&&x.isPaid),b=await balance(subject.id,v.typeId,year);
+        check(p&&b.version>0,'Choose a saved paid leave balance.');
+        let prior=null,expires=null,delta=v.action==='CREDIT'||v.action==='CARRY_FORWARD'?days:-days;
+        if(v.action==='CARRY_FORWARD'){
+          check(p.carryForwardEnabled&&year===Number(today().slice(0,4)),'Carry-forward must be enabled for the current leave year.');
+          prior=await balance(subject.id,p.id,year-1);
+          check(prior.version>0&&days<=prior.available-prior.carryUnused&&days<=p.maximumCarryForward,'Choose an amount within the previous year’s unused quota and policy limit.');
+          check(!b.carry_days,'This employee already has a carry-forward allocation for this year.',409);
+          expires=p.carryForwardExpiryDays?new Date(Date.UTC(year,0,p.carryForwardExpiryDays)).toISOString().slice(0,10):String(year)+'-12-31';
+          expires=expires.slice(0,4)===String(year)?expires:String(year)+'-12-31';
+          check(expires>=today(),'The carry-forward window has expired.');
+        }else if(v.action==='ENCASH'){
+          check(p.encashmentEnabled&&D.canReview(actor.role,actor.id,subject),'An independent Super Admin must record encashment under an enabled policy.',403);
+          const priorMoves=await all("SELECT detail FROM LeaveAuditLog WHERE target=? AND action='LEAVE_ENCASHED'",subject.id);
+          const already=priorMoves.map(row=>JSON.parse(row.detail)).filter(d=>d.typeId===p.id&&d.year===year).reduce((sum,d)=>sum+d.days,0);
+          check(already+days<=p.encashmentMaxDays&&b.available-b.carryUnused-days>=p.encashmentMinBalance,'Encashment exceeds the policy cap or would leave less than the required balance.');
+        }else if(delta<0){
+          check(b.available-b.carryUnused+delta>=(p.negativeLeavesAllowed?p.negativeBalanceLimit:0),'This debit would reduce the balance below its policy limit.');
+        }
+        const preview={employeeName:subject.name,policyName:p.name,from:b.available,to:b.available+delta,days,expires,balanceVersion:b.version,priorVersion:prior?.version||0,policyVersion:p.version};
+        if(v.preview===true)return preview;
+        check(v.balanceVersion===b.version&&v.priorVersion===preview.priorVersion&&v.policyVersion===p.version&&v.from===preview.from,'The balance or policy changed. Preview it again.',409);
+        if(prior){
+          await run('UPDATE leave_balances SET adjustments=adjustments-?,version=version+1 WHERE employee_id=? AND type_id=? AND year=?',days,subject.id,p.id,year-1);
+          await run('UPDATE leave_balances SET carry_days=?,carry_expires=?,version=version+1 WHERE employee_id=? AND type_id=? AND year=?',days,expires,subject.id,p.id,year);
+        }else await run('UPDATE leave_balances SET adjustments=adjustments+?,version=version+1 WHERE employee_id=? AND type_id=? AND year=?',delta,subject.id,p.id,year);
+        const action={CREDIT:'LEAVE_BALANCE_CREDITED',DEBIT:'LEAVE_BALANCE_DEBITED',ENCASH:'LEAVE_ENCASHED',CARRY_FORWARD:'LEAVE_CARRIED_FORWARD'}[v.action];
+        await log(a,action,subject.id,{typeId:p.id,year,days,from:preview.from,to:preview.to,expires,reason});
+        return {success:true,message:subject.name+' · '+p.name+' balance updated to '+preview.to+' days.'};
+      });
+      reply(200,result);
+      return true;
+    }
     if (route === '/api/admin/leave/policies' && method === 'PUT') {
       sa(a);
       const v = await body(),
@@ -408,7 +525,7 @@ function createHR({
         check((old?.version || 0) === Number(v.version), 'This policy changed. Refresh before saving.', 409);
         check(!(await types()).some(t => t.id !== id && t.code === p.code), 'This leave code already exists.');
         await run('INSERT INTO leave_types(id,payload) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,version=leave_types.version+1', id, JSON.stringify(p));
-        await log(a, old ? 'LEAVE_POLICY_CHANGED' : 'LEAVE_TYPE_CREATED', id, {
+        await log(a, old ? JSON.parse(old.payload).active&&!p.active?'LEAVE_TYPE_ARCHIVED':'LEAVE_POLICY_CHANGED' : 'LEAVE_TYPE_CREATED', id, {
           policy: p,
           note
         });
@@ -435,19 +552,19 @@ function createHR({
         quota = Math.floor(quota * ((Date.parse(`${year + 1}-01-01`) - Date.parse(from)) / (Date.parse(`${year + 1}-01-01`) - Date.parse(`${year}-01-01`))) * 2) / 2;
       }
       await tx(async () => {
-        check(v.policyVersion === p.version, 'Policy changed. Preview the assignment again.', 409);
+        check(v.policyVersion===p.version&&(await types()).find(t=>t.id===p.id)?.version===p.version, 'Policy changed. Preview the assignment again.', 409);
         for (const id of ids) {
           check((await person(id))?.active, 'Selected employee is inactive or missing.');
           const b = await balance(id, p.id, year);
           check(Number(v.expectedVersions?.[id] ?? 0) === b.version, 'An employee balance changed. Refresh and preview again.', 409);
-          check(quota >= b.used + b.reserved, 'Annual quota cannot be lower than used and reserved leave.');
+          check(b.available+quota-b.opening>=0, 'Annual quota cannot be lower than used and reserved leave.');
           await run('INSERT INTO leave_balances(employee_id,type_id,year,opening) VALUES(?,?,?,?) ON CONFLICT(employee_id,type_id,year) DO UPDATE SET opening=excluded.opening,version=leave_balances.version+1', id, p.id, year, quota);
           await log(a, 'POLICY_ASSIGNMENT', id, {
             typeId: p.id,
             year,
             previousOpening: b.opening,
             opening: quota,
-            available: quota - b.used - b.reserved,
+            available:b.available+quota-b.opening,
             note,
             prorateFrom: v.prorateFrom || null
           });
@@ -459,69 +576,51 @@ function createHR({
       });
       return true;
     }
-    if (route === '/api/v1/salary-slips/draft' && method === 'POST') {
+    if(route==='/api/v1/salary-slips/bulk'&&method==='POST'){
       sa(a);
-      const v = await body(),
-        year = Number(v.year),
-        month = Number(v.month);
-      check(Number.isInteger(year) && year >= 2020 && year <= 2100 && Number.isInteger(month) && month >= 1 && month <= 12, 'Choose a valid payroll cycle.');
-      check(`${year}-${String(month).padStart(2, '0')}` <= today().slice(0, 7), 'Future salary slips cannot be prepared.');
-      const id = await tx(async () => {
-        const existing = await get('SELECT * FROM salary_slips WHERE employee_id=? AND year=? AND month=?', v.employeeId, year, month);
-        check(!existing || existing.status === 'DRAFT', 'This salary slip is already finalized.', 409);
-        check(Number(v.version || 0) === (existing?.version || 0), 'This draft changed. Reload before saving.', 409);
-        const c = await calculation(v.employeeId, year, month, v),
-          id = existing?.id || crypto.randomUUID();
-        await run('INSERT INTO salary_slips(id,employee_id,year,month,snapshot,signature) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET snapshot=excluded.snapshot,signature=excluded.signature,version=salary_slips.version+1', id, v.employeeId, year, month, JSON.stringify(c.snapshot), c.signature);
-        await audit(a.id, 'SALARY_DRAFT_SAVED', id, {
-          employeeId: v.employeeId,
-          year,
-          month
-        });
-        return id;
+      const v=await body(),cycle=payrollCycle(v);
+      check(['PREPARE','FINALIZE'].includes(v.action),'Choose a payroll run action.');
+      const selection=v.action==='PREPARE'?v.employeeIds:Array.isArray(v.slips)?v.slips.map(s=>s?.id):null;
+      check(Array.isArray(selection)&&selection.length>0&&selection.length<=100&&selection.every(id=>typeof id==='string'),'Select 1–100 employees or salary drafts for this run.');
+      check(new Set(selection).size===selection.length,'Remove duplicate selections.');
+      const total=await tx(async()=>{
+        const actor=await person(a.id);
+        check(actor?.active&&actor.role==='SUPER_ADMIN','Only Super Admin can run payroll.',403);
+        if(v.action==='FINALIZE'){
+          for(const entry of v.slips)await finalizeSlip(a,entry.id,entry.version,cycle);
+          return v.slips.length;
+        }
+        let created=0;
+        for(const employeeId of selection){
+          if(await saveDraft(a,{employeeId},cycle.year,cycle.month,true))created++;
+        }
+        return created;
       });
-      reply(201, slip(await get('SELECT * FROM salary_slips WHERE id=?', id)));
+      const message=v.action==='PREPARE'?total+' salary draft(s) prepared. '+(selection.length-total)+' existing statement(s) kept.':total+' reviewed salary slip(s) finalized.';
+      reply(200,{success:true,total,message});
       return true;
     }
-    const slipRoute = route.match(/^\/api\/v1\/salary-slips\/([^/]+)(\/finalize)?$/);
-    if (slipRoute) {
-      const r = await get('SELECT * FROM salary_slips WHERE id=?', slipRoute[1]);
-      check(r, 'Salary slip not found.', 404);
-      if (method === 'GET' && !slipRoute[2]) {
-        check(r.employee_id === a.id || D.canAdminister(a.role, a.id, await person(r.employee_id)), 'You cannot access this salary slip.', 403);
-        check(r.status === 'FINALIZED' || a.role === 'SUPER_ADMIN', 'This salary slip has not been published.', 403);
-        reply(200, slip(r));
-        return true;
-      }
-      if (method === 'POST' && slipRoute[2]) {
-        sa(a);
-        const v = await body();
-        await tx(async () => {
-          const current = await get('SELECT * FROM salary_slips WHERE id=?', r.id);
-          check(current.status === 'DRAFT' && current.version === Number(v.version), 'This salary slip changed or was already finalized.', 409);
-          const s = JSON.parse(current.snapshot),
-            fresh = await calculation(current.employee_id, current.year, current.month, s);
-          check(fresh.signature === current.signature, 'Attendance, leave, employee details or policies changed. Refresh and review this draft.', 409);
-          check(s.attendanceReviewed && s.reviewedStatutory, 'Review attendance and statutory deductions before finalizing.');
-          check(s.unresolved === 0, 'Resolve pending leave decisions, attendance corrections and missing clock-outs before finalizing.', 409);
-          await run("UPDATE salary_slips SET status='FINALIZED',version=version+1,finalized_at=?,finalized_by=? WHERE id=?", new Date(now()).toISOString(), a.id, r.id);
-          await audit(a.id, 'SALARY_SLIP_FINALIZED', r.id, {
-            employeeId: r.employee_id,
-            year: r.year,
-            month: r.month
-          });
-          await notifications.queue('payslip:' + r.id, 'PAYSLIP_READY', [await person(r.employee_id)], {
-            year: r.year,
-            month: r.month,
-            path: '/?view=payroll&slip=' + encodeURIComponent(r.id)
-          });
-        });
-        reply(200, {
-          success: true,
-          message: 'Salary slip finalized and locked. Employee email queued.'
-        });
-        return true;
-      }
+    if(route==='/api/v1/salary-slips/draft'&&method==='POST'){
+      sa(a);
+      const v=await body(),{year,month}=payrollCycle(v);
+      const id=await tx(async()=>await saveDraft(a,v,year,month));
+      reply(201,slip(await get('SELECT * FROM salary_slips WHERE id=?',id)));
+      return true;
+    }
+    const slipRoute=route.match(/^\/api\/v1\/salary-slips\/([^/]+)(\/finalize)?$/);
+    if(slipRoute&&method==='GET'&&!slipRoute[2]){
+      const row=await get('SELECT * FROM salary_slips WHERE id=?',slipRoute[1]);
+      check(row,'Salary slip not found.',404);
+      check(await canViewSlip(a,row),'You cannot access this salary slip.',403);
+      reply(200,slip(row));
+      return true;
+    }
+    if(slipRoute&&method==='POST'&&slipRoute[2]){
+      check(a.role==='SUPER_ADMIN'||a.role==='HR_ADMIN','Only an eligible administrator can finalize salary slips.',403);
+      const v=await body();
+      await tx(async()=>await finalizeSlip(a,slipRoute[1],v.version));
+      reply(200,{success:true,message:'Salary slip finalized and locked. Employee email queued.'});
+      return true;
     }
     return false;
   }

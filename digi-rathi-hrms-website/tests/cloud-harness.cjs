@@ -3,7 +3,7 @@ const {createBackend}=require('../backend');
 const password='Disposable-cloud-test-Password-26!';
 async function harness(){
  const folder=fs.mkdtempSync(path.join(os.tmpdir(),'drms-cloud-test-')),filename=path.join(folder,'qa.sqlite'),legacy=createBackend({filename});legacy.close();const db=new DatabaseSync(filename);
- db.exec(`DROP TABLE accounts;CREATE TABLE accounts(login_id TEXT UNIQUE,employee_id TEXT PRIMARY KEY,salt TEXT,password_hash TEXT,must_change_password INTEGER DEFAULT 0,temp_expires INTEGER,credential_version INTEGER DEFAULT 1);ALTER TABLE employees ADD COLUMN auth_user_id TEXT;ALTER TABLE employees ADD COLUMN phone TEXT DEFAULT '';ALTER TABLE employees ADD COLUMN avatar_path TEXT;ALTER TABLE employees ADD COLUMN structure_id TEXT;ALTER TABLE sessions ADD COLUMN auth_tokens TEXT;ALTER TABLE sessions ADD COLUMN credential_version INTEGER;ALTER TABLE email_outbox ADD COLUMN lease_token TEXT;
+ db.exec(`DROP TABLE accounts;CREATE TABLE accounts(login_id TEXT UNIQUE,employee_id TEXT PRIMARY KEY,salt TEXT,password_hash TEXT,must_change_password INTEGER DEFAULT 0,temp_expires INTEGER,credential_version INTEGER DEFAULT 1);ALTER TABLE employees ADD COLUMN auth_user_id TEXT;ALTER TABLE employees ADD COLUMN avatar_path TEXT;ALTER TABLE employees ADD COLUMN structure_id TEXT;ALTER TABLE sessions ADD COLUMN auth_tokens TEXT;ALTER TABLE sessions ADD COLUMN credential_version INTEGER;ALTER TABLE email_outbox ADD COLUMN lease_token TEXT;
  CREATE TABLE auth_limits(key_hash TEXT PRIMARY KEY,tick INTEGER,attempts INTEGER);
  CREATE TABLE password_resets(token_hash TEXT PRIMARY KEY,employee_id TEXT,expires INTEGER,used INTEGER,created_at INTEGER);
  CREATE TABLE company_settings(id INTEGER PRIMARY KEY,name TEXT DEFAULT 'Digi Rathi',phone TEXT DEFAULT '',address TEXT DEFAULT '',logo_path TEXT,version INTEGER DEFAULT 1);INSERT INTO company_settings(id) VALUES(1);
@@ -12,8 +12,7 @@ async function harness(){
  CREATE TABLE bank_accounts(employee_id TEXT PRIMARY KEY,encrypted_details TEXT,masked TEXT,version INTEGER DEFAULT 1,updated_at TEXT);
  CREATE TABLE assets(id TEXT PRIMARY KEY,name TEXT,serial TEXT UNIQUE,category TEXT,status TEXT DEFAULT 'Available',employee_id TEXT,version INTEGER DEFAULT 1,purchased TEXT,history TEXT);
  CREATE TABLE tickets(id TEXT PRIMARY KEY,requester_id TEXT,title TEXT,description TEXT,category TEXT,priority TEXT,status TEXT DEFAULT 'Open',assignee_id TEXT,resolution TEXT DEFAULT '',version INTEGER DEFAULT 1,created_at TEXT,updated_at TEXT);
- CREATE TABLE ticket_comments(id TEXT PRIMARY KEY,ticket_id TEXT,actor TEXT,body TEXT,internal INTEGER DEFAULT 0,created_at TEXT);
- CREATE TABLE holidays(id TEXT PRIMARY KEY,date TEXT UNIQUE,name TEXT,version INTEGER DEFAULT 1);`);
+ CREATE TABLE ticket_comments(id TEXT PRIMARY KEY,ticket_id TEXT,actor TEXT,body TEXT,internal INTEGER DEFAULT 0,created_at TEXT);`);
  let time=Date.parse('2026-10-20T04:30:00Z'),queue=Promise.resolve();
  const adapter={prepare:s=>db.prepare(s),async transaction(fn){const previous=queue;let unlock;queue=new Promise(r=>unlock=r);await previous;db.exec('BEGIN IMMEDIATE');try{const result=await fn();db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}finally{unlock();}}};
  const users=new Map(),tokens=new Map(),privateKey='fake-qa-gateway-key-only-123456789012345678901234567890';
