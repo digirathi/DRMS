@@ -1646,6 +1646,8 @@ function setView(view) {
 
   closeSidebar();
   document.querySelectorAll(".nav-item").forEach(item => item.setAttribute("aria-current", item.dataset.view === view ? "page" : "false"));
+  const activeNav = document.querySelector(".nav-item.active");
+  if (activeNav && !$("#sidebar").inert) activeNav.scrollIntoView({block:"nearest"});
   window.scrollTo({top:0, behavior:"instant"});
   if (window.enhanceInterface) window.enhanceInterface();
 
@@ -8382,6 +8384,7 @@ function setSidebarFocusable(isOpen) {
 
 
 function handleGlobalKeydown(event) {
+  if (document.getElementById("featureFinder")?.open) return;
 
   if (event.key === "Escape") {
 
