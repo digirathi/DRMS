@@ -109,19 +109,21 @@ function createHR({
       emails: await notifications.list(a)
     };
   }
-  async function event(r, kind, review = false) {
-    const employee = await person(r.employee_id);
-    const recipients = review ? (await all("SELECT * FROM employees WHERE active=1 AND role<>'EMPLOYEE'")).filter(x => D.canReview(x.role,x.id,employee)) : [employee];
-    await notifications.queue(`leave:${r.id}:${r.version}:${kind}`, review ? 'LEAVE_REVIEW' : kind, recipients, {
-      employeeName: employee.name,
-      leaveName: JSON.parse(r.policy_snapshot).name,
-      startDate: r.start_date,
-      endDate: r.end_date,
-      days: r.days,
-      requestId: r.id,
-      requestStatus: r.status,
-      path: '/?view=leave'
-    });
+  async function event(r,kind,review=false,actorId=null){
+    const employee=await person(r.employee_id);
+    const payload={
+      employeeName:employee.name,leaveName:JSON.parse(r.policy_snapshot).name,
+      startDate:r.start_date,endDate:r.end_date,days:r.days,requestId:r.id,
+      requestStatus:r.status,requestVersion:r.version,path:'/?view=leave'
+    };
+    const key='leave:'+r.id+':'+r.version+':'+kind;
+    if(actorId)payload.reviewerName=(await person(actorId)).name;
+    if(!review)await notifications.queue(key,kind,[employee],payload);
+    if(!review&&!actorId)return;
+    const reviewers=(await all("SELECT * FROM employees WHERE active=1 AND role<>'EMPLOYEE'"))
+      .filter(x=>D.canReview(x.role,x.id,employee));
+    if(review)await notifications.queue(key,'LEAVE_REVIEW',reviewers,payload);
+    else await notifications.queue(key,'LEAVE_DECISION',reviewers,{...payload,outcome:kind});
   }
   async function success(r, action, effect) {
     return {
@@ -240,7 +242,7 @@ function createHR({
         paidBalanceChange: r.is_paid ? -delta : 0
       });
       const saved = await get('SELECT * FROM leave_requests WHERE id=?', id);
-      await event(saved, r.status === 'CANCELLATION_REQUESTED' && status === 'APPROVED' ? 'LEAVE_CANCELLATION_REJECTED' : 'LEAVE_' + status);
+      await event(saved, r.status === 'CANCELLATION_REQUESTED' && status === 'APPROVED' ? 'LEAVE_CANCELLATION_REJECTED' : 'LEAVE_' + status,false,a.id);
       const cancelled=r.status==='CANCELLATION_REQUESTED';
       const action=cancelled?(status==='CANCELLED'?'cancellation approved':'cancellation rejected'):status.toLowerCase();
       const effect=!r.is_paid?'No paid balance change.':cancelled?(delta<0?Math.abs(delta)+' paid day(s) restored.':'Original leave stays approved and the balance is unchanged.'):r.days+' paid day(s) '+(delta>0?'used.':'released from reservation.');

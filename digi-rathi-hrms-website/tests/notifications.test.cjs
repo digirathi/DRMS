@@ -11,3 +11,19 @@ test('missing Gmail preserves pending notifications without consuming attempts; 
 test('queued attendance reminders become cancelled when disabled, finalized, or their month expires',async()=>{for(const change of ['disabled','finalized','expired']){const f=fixture('2026-10-30T04:30:00Z');try{f.mailer.ready=false;await f.worker.pump();if(change==='disabled')f.worker.save({enabled:false,audience:'ALL',hour:10,minute:0});if(change==='finalized')for(const id of ['emp','hr','sa'])f.db.prepare('INSERT INTO salary_slips VALUES(?,?,?,?,?)').run('slip-'+id,id,2026,10,'FINALIZED');if(change==='expired')f.setTime('2026-11-01T04:30:00Z');f.mailer.ready=true;await f.worker.pump();assert.equal(f.sent.length,0);assert.equal(f.worker.list({role:'SUPER_ADMIN'}).filter(r=>r.status==='CANCELLED').length,3);}finally{f.close();}}});
 test('review notification is cancelled if another approver already processed leave',async()=>{const f=fixture('2026-10-29T04:30:00Z');try{f.db.prepare('INSERT INTO leave_requests VALUES(?,?,?)').run('leave1','emp','APPROVED');f.worker.queue('review1','LEAVE_REVIEW',[{id:'hr',email:'hr@example.test'}],{requestId:'leave1',requestStatus:'PENDING_APPROVAL'});await f.worker.pump();assert.equal(f.sent.length,0);assert.equal(f.worker.list({id:'hr',role:'HR_ADMIN'})[0].status,'CANCELLED');}finally{f.close();}});
 test('notification templates escape HTML, use DD/MM/YYYY, omit salary/medical details and require same-origin links',async()=>{const v={kind:'PAYSLIP_READY',name:'<script>Person</script>',email:'person@example.test',websiteUrl:'https://hrms.company.test/',companyName:'Digi Rathi',year:2026,month:10,path:'/?view=payroll&slip=fixture',gross:999999,reason:'Private medical reason'};let m=notificationMessage(v);assert.match(m.text,/October 2026/);assert.match(m.text,/view=payroll/);assert.equal(m.html.includes('<script>Person'),false);assert.equal(m.text.includes('999999'),false);assert.equal(m.text.includes('Private medical'),false);m=notificationMessage({...v,kind:'LEAVE_APPROVED',startDate:'2026-10-21',endDate:'2026-10-22',days:2});assert.match(m.text,/21\/10\/2026/);assert.throws(()=>notificationMessage({...v,path:'https://evil.example/'}),/Invalid notification link/);const sent=[],mailer=createMailer({env:{SMTP_USER:'sender@example.test',SMTP_PASSWORD:'fixture',HRMS_PUBLIC_URL:'https://hrms.company.test/'},transport:{async sendMail(m){sent.push(m);return {accepted:['person@example.test'],rejected:[]};}}});await mailer.sendNotification(v);assert.deepEqual(sent[0].envelope.to,['person@example.test']);assert.equal(sent[0].attachments.length,1);assert.equal(sent[0].attachments[0].contentDisposition,'inline');});
+
+test('Quick decisions preserve submission receipts and recheck reviewer access before delivery',async()=>{
+  const f=fixture('2026-10-29T04:30:00Z');
+  try{
+    f.db.prepare('INSERT INTO leave_requests VALUES(?,?,?)').run('leave1','emp','REJECTED');
+    const reviewers=f.db.prepare("SELECT * FROM employees WHERE id IN ('hr','sa')").all();
+    const values={requestId:'leave1',requestVersion:1,requestStatus:'PENDING_APPROVAL'};
+    f.worker.queue('submitted','LEAVE_REVIEW',reviewers,values);
+    f.worker.queue('decided','LEAVE_DECISION',reviewers,{...values,requestVersion:2,outcome:'LEAVE_REJECTED'});
+    f.db.prepare("UPDATE employees SET role='EMPLOYEE' WHERE id='hr'").run();
+    await f.worker.pump();
+    assert.deepEqual(f.sent.map(m=>m.email),['sa@example.test','sa@example.test']);
+    assert.equal(f.sent.find(m=>m.kind==='LEAVE_REVIEW').alreadyHandled,true);
+    assert.equal(f.sent.find(m=>m.kind==='LEAVE_DECISION').outcome,'LEAVE_REJECTED');
+  }finally{f.close();}
+});

@@ -120,8 +120,20 @@ function notificationMessage({kind, name, email, websiteUrl, path: notificationP
     intro = 'Please check your attendance, missing punches and leave records. Submit any corrections before your salary slip is finalized.';
     action.label = 'Review attendance';
   } else {
-    if (!Object.hasOwn(leaveNotifications, kind)) throw Error('Unknown notification type.');
-    [title, intro] = leaveNotifications[kind];
+    if (kind === 'LEAVE_DECISION') {
+      const outcomes = {
+        LEAVE_APPROVED: 'Leave approved',
+        LEAVE_REJECTED: 'Leave rejected',
+        LEAVE_CANCELLED: 'Leave cancellation approved',
+        LEAVE_CANCELLATION_REJECTED: 'Leave cancellation declined'
+      };
+      if (!Object.hasOwn(outcomes, data.outcome)) throw Error('Unknown leave decision.');
+      title = outcomes[data.outcome];
+      intro = 'The review is complete. No further action is needed.';
+    } else {
+      if (!Object.hasOwn(leaveNotifications, kind)) throw Error('Unknown notification type.');
+      [title, intro] = leaveNotifications[kind];
+    }
     if (kind === 'LEAVE_REVIEW' && data.requestStatus === 'CANCELLATION_REQUESTED') {
       title = 'Leave cancellation awaiting review';
       intro = 'A request to cancel approved leave is waiting for your review.';
@@ -133,7 +145,12 @@ function notificationMessage({kind, name, email, websiteUrl, path: notificationP
       ['Dates', `${format(data.startDate)} – ${format(data.endDate)}`],
       ['Duration', `${data.days} ${Number(data.days) === 1 ? 'day' : 'days'}`]
     ];
-    action.label = kind === 'LEAVE_REVIEW' ? 'Review request' : 'View leave request';
+    if (data.reviewerName) details.push(['Reviewed by', data.reviewerName]);
+    if (kind === 'LEAVE_REVIEW' && data.alreadyHandled) {
+      title = data.requestStatus === 'CANCELLATION_REQUESTED' ? 'Leave cancellation submitted' : 'Leave request submitted';
+      intro = 'This request has already been processed. Open DRMS to see its current status.';
+    }
+    action.label = kind === 'LEAVE_REVIEW' && !data.alreadyHandled ? 'Review request' : 'View leave request';
   }
   const text = [
     greeting, title, intro, details.map(([label, value]) => `${label}: ${value}`).join('\n'),

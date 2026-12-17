@@ -72,3 +72,17 @@ test('all employee notifications and password recovery share the branded layout'
   await mailer.sendRecovery({...values,resetUrl:new URL('/?token=fixture',values.websiteUrl).href});
   await assert.rejects(mailer.sendRecovery({...values,resetUrl:'https://evil.example/?token=fixture'}),/Invalid recovery link/);
 });
+
+test('Decision emails use DRMS branding and omit private notes for every reviewer',()=>{
+  const values={websiteUrl:env.HRMS_PUBLIC_URL,name:'Reviewer',employeeName:'Employee',reviewerName:'HR <Admin>',reason:'Private reason',decision_note:'Private decision',path:'/?view=leave'};
+  for(const [outcome,title] of Object.entries({LEAVE_APPROVED:'Leave approved',LEAVE_REJECTED:'Leave rejected',LEAVE_CANCELLED:'Leave cancellation approved',LEAVE_CANCELLATION_REJECTED:'Leave cancellation declined'})){
+    const m=notificationMessage({...values,kind:'LEAVE_DECISION',outcome});
+    assertBrand(m);
+    assert.ok(m.subject.startsWith(title));
+    assert.match(m.html,/HR &lt;Admin&gt;/);
+    assert.doesNotMatch(m.text+m.html,/Private|Your leave request/);
+  }
+  const receipt=notificationMessage({...values,kind:'LEAVE_REVIEW',alreadyHandled:true});
+  assert.match(receipt.subject,/Leave request submitted/);
+  assert.doesNotMatch(receipt.html,/Review request|waiting for your review/);
+});

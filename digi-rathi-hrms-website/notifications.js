@@ -12,12 +12,22 @@ function createNotifications({db,mailer,now=()=>Date.now()}){
     queue('attendance-reminder:'+day.slice(0,7),'ATTENDANCE_REMINDER',recipients,{year,month,path:'/?view=attendance',period:day.slice(0,7)});
   }
   let pumping=false,stopped=false,timer;
-  function stale(row){const p=JSON.parse(row.payload);if(row.kind==='ATTENDANCE_REMINDER'){const s=settings(),employee=get('SELECT role FROM employees WHERE id=?',row.recipient_id);return !s.enabled||s.audience==='ADMINS'&&employee?.role==='EMPLOYEE'||p.period!==P.companyDate(now()).slice(0,7)||!!get("SELECT id FROM salary_slips WHERE employee_id=? AND year=? AND month=? AND status='FINALIZED'",row.recipient_id,p.year,p.month);}if(row.kind==='LEAVE_REVIEW'){const r=get('SELECT * FROM leave_requests WHERE id=?',p.requestId),reviewer=get('SELECT * FROM employees WHERE id=?',row.recipient_id),subject=r&&get('SELECT * FROM employees WHERE id=?',r.employee_id);return !r||r.status!==p.requestStatus||!reviewer||!D.canReview(reviewer.role,reviewer.id,subject);}return false;}
+  function stale(row,p){if(row.kind==='ATTENDANCE_REMINDER'){const s=settings(),employee=get('SELECT role FROM employees WHERE id=?',row.recipient_id);return !s.enabled||s.audience==='ADMINS'&&employee?.role==='EMPLOYEE'||p.period!==P.companyDate(now()).slice(0,7)||!!get("SELECT id FROM salary_slips WHERE employee_id=? AND year=? AND month=? AND status='FINALIZED'",row.recipient_id,p.year,p.month);}if(row.kind==='LEAVE_REVIEW'||row.kind==='LEAVE_DECISION'){
+    const r=get('SELECT * FROM leave_requests WHERE id=?',p.requestId);
+    const subject=r&&get('SELECT * FROM employees WHERE id=?',r.employee_id);
+    const reviewer=get('SELECT * FROM employees WHERE id=?',row.recipient_id);
+    if(!r||!reviewer||!D.canReview(reviewer.role,reviewer.id,subject))return true;
+    // A fast decision can reach the queue before the submission email goes out.
+    if(row.kind==='LEAVE_REVIEW'&&r.status!==p.requestStatus){
+      if(!p.requestVersion)return true;
+      p.alreadyHandled=true;
+    }
+  }return false;}
   async function pump(){if(pumping||stopped)return;pumping=true;try{schedule();if(!mailer.status().configured)return;for(let n=0;n<10&&!stopped;n++){
       const candidate=get("SELECT * FROM email_outbox WHERE (status='PENDING' OR status='SENDING' AND locked_until<?) AND next_attempt<=? ORDER BY created_at,id LIMIT 1",now(),now());if(!candidate)break;
       const claimed=run("UPDATE email_outbox SET status='SENDING',locked_until=?,attempts=attempts+1 WHERE id=? AND (status='PENDING' OR status='SENDING' AND locked_until<?)",now()+180000,candidate.id,now());if(!claimed.changes)continue;
-      const employee=get('SELECT * FROM employees WHERE id=?',candidate.recipient_id);if(!employee?.active||employee.email!==candidate.recipient_email||stale(candidate)){run("UPDATE email_outbox SET status='CANCELLED',locked_until=NULL WHERE id=?",candidate.id);continue;}
-      try{await mailer.sendNotification({kind:candidate.kind,email:candidate.recipient_email,name:employee.name,...JSON.parse(candidate.payload),messageId:'hrms-'+candidate.id});if(stopped)break;run("UPDATE email_outbox SET status='SENT',sent_at=?,locked_until=NULL,error_code=NULL WHERE id=?",now(),candidate.id);}catch(err){if(stopped)break;const attempt=candidate.attempts+1,code=err.code==='EAUTH'?'SMTP_AUTH_FAILED':'SMTP_DELIVERY_FAILED';run('UPDATE email_outbox SET status=?,next_attempt=?,locked_until=NULL,error_code=? WHERE id=?',attempt>=6?'FAILED':'PENDING',now()+Math.min(21600000,300000*2**(attempt-1)),code,candidate.id);}
+      const payload=JSON.parse(candidate.payload),employee=get('SELECT * FROM employees WHERE id=?',candidate.recipient_id);if(!employee?.active||employee.email!==candidate.recipient_email||stale(candidate,payload)){run("UPDATE email_outbox SET status='CANCELLED',locked_until=NULL WHERE id=?",candidate.id);continue;}
+      try{await mailer.sendNotification({kind:candidate.kind,email:candidate.recipient_email,name:employee.name,...payload,messageId:'hrms-'+candidate.id});if(stopped)break;run("UPDATE email_outbox SET status='SENT',sent_at=?,locked_until=NULL,error_code=NULL WHERE id=?",now(),candidate.id);}catch(err){if(stopped)break;const attempt=candidate.attempts+1,code=err.code==='EAUTH'?'SMTP_AUTH_FAILED':'SMTP_DELIVERY_FAILED';run('UPDATE email_outbox SET status=?,next_attempt=?,locked_until=NULL,error_code=? WHERE id=?',attempt>=6?'FAILED':'PENDING',now()+Math.min(21600000,300000*2**(attempt-1)),code,candidate.id);}
     }}finally{pumping=false;}}
   function start(){if(timer)return;stopped=false;void pump().catch(()=>{});timer=setInterval(()=>{void pump().catch(()=>{});},60000);timer.unref();}
   function close(){stopped=true;if(timer)clearInterval(timer);timer=null;}

@@ -45,7 +45,22 @@ function createHR({db,now,check,tx,audit,notifications,policyAt,weekend,record,h
     return row.employee_id===a.id||a.role==='HR_ADMIN'&&D.canAdminister(a.role,a.id,person(row.employee_id));
   }
  function bootstrap(a){const visible=r=>a.role!=='EMPLOYEE'||r.employee_id===a.id;return {leaveTypes:types(),requests:requests().filter(visible),balances:all('SELECT * FROM leave_balances').filter(visible).map(b=>balance(b.employee_id,b.type_id,b.year)),absences:all('SELECT * FROM leave_absence').filter(visible),slips:all('SELECT id,employee_id,year,month,status,version,finalized_at,snapshot FROM salary_slips ORDER BY year DESC,month DESC').filter(r=>canViewSlip(a,r)).map(({snapshot,...r})=>{if(r.status!=='DRAFT')return r;const s=JSON.parse(snapshot);return {...r,employeeName:s.employeeName,net:s.net,reviewed:s.attendanceReviewed&&s.reviewedStatutory&&s.unresolved===0};}),notificationSettings:notifications.settings(),emails:notifications.list(a)};}
- function event(r,kind,review=false){const employee=person(r.employee_id);const recipients=review?all("SELECT * FROM employees WHERE active=1 AND role<>'EMPLOYEE'").filter(x=>D.canReview(x.role,x.id,employee)):[employee];notifications.queue(`leave:${r.id}:${r.version}:${kind}`,review?'LEAVE_REVIEW':kind,recipients,{employeeName:employee.name,leaveName:JSON.parse(r.policy_snapshot).name,startDate:r.start_date,endDate:r.end_date,days:r.days,requestId:r.id,requestStatus:r.status,path:'/?view=leave'});}
+  function event(r,kind,review=false,actorId=null){
+    const employee=person(r.employee_id);
+    const payload={
+      employeeName:employee.name,leaveName:JSON.parse(r.policy_snapshot).name,
+      startDate:r.start_date,endDate:r.end_date,days:r.days,requestId:r.id,
+      requestStatus:r.status,requestVersion:r.version,path:'/?view=leave'
+    };
+    const key='leave:'+r.id+':'+r.version+':'+kind;
+    if(actorId)payload.reviewerName=(person(actorId)).name;
+    if(!review)notifications.queue(key,kind,[employee],payload);
+    if(!review&&!actorId)return;
+    const reviewers=(all("SELECT * FROM employees WHERE active=1 AND role<>'EMPLOYEE'"))
+      .filter(x=>D.canReview(x.role,x.id,employee));
+    if(review)notifications.queue(key,'LEAVE_REVIEW',reviewers,payload);
+    else notifications.queue(key,'LEAVE_DECISION',reviewers,{...payload,outcome:kind});
+  }
  function success(r,action,effect){return {success:true,id:r.id,message:`${person(r.employee_id).name} · ${D.date(r.start_date)} – ${D.date(r.end_date)}: ${action}. ${effect}`};}
  function validatePolicy(v){const p={...policyDefaults};for(const key of Object.keys(p))if(Object.hasOwn(v,key))p[key]=v[key];check(typeof p.name==='string'&&p.name.trim().length>=2&&p.name.length<=80,'Enter a leave name (2–80 characters).');p.name=p.name.trim();check(/^[A-Z0-9]{1,10}$/.test(p.code),'Use an uppercase alphanumeric leave code.');check(/^#[0-9a-f]{6}$/i.test(p.displayColor),'Choose a valid display color.');check(typeof p.description==='string'&&p.description.length<=500,'Description must be at most 500 characters.');
   for(const k of ['isPaid','allowedUnderProbation','allowedUnderNoticePeriod','negativeLeavesAllowed','futureDatedLeavesAllowed','backdatedLeavesAllowed','active'])check(typeof p[k]==='boolean','Invalid policy option: '+k);
@@ -123,7 +138,7 @@ function createHR({db,now,check,tx,audit,notifications,policyAt,weekend,record,h
   if(r.is_paid&&delta)run('UPDATE leave_balances SET used=used+?,version=version+1 WHERE employee_id=? AND type_id=? AND year=?',delta,r.employee_id,r.type_id,r.year);
   if(status==='APPROVED'&&r.status==='PENDING_APPROVAL'&&r.day_type==='FULL')for(const day of JSON.parse(r.dates))run('INSERT INTO leave_absence VALUES(?,?,?)',r.employee_id,day,r.id);
   if(status==='CANCELLED')run('DELETE FROM leave_absence WHERE request_id=?',r.id);
-  run('UPDATE leave_requests SET status=?,decision_note=?,version=version+1 WHERE id=?',status,note,r.id);log(a,'LEAVE_'+status,r.id,{previous:r.status,note,paidBalanceChange:r.is_paid?-delta:0});const saved=get('SELECT * FROM leave_requests WHERE id=?',id);event(saved,r.status==='CANCELLATION_REQUESTED'&&status==='APPROVED'?'LEAVE_CANCELLATION_REJECTED':'LEAVE_'+status);const cancelled=r.status==='CANCELLATION_REQUESTED';
+  run('UPDATE leave_requests SET status=?,decision_note=?,version=version+1 WHERE id=?',status,note,r.id);log(a,'LEAVE_'+status,r.id,{previous:r.status,note,paidBalanceChange:r.is_paid?-delta:0});const saved=get('SELECT * FROM leave_requests WHERE id=?',id);event(saved,r.status==='CANCELLATION_REQUESTED'&&status==='APPROVED'?'LEAVE_CANCELLATION_REJECTED':'LEAVE_'+status,false,a.id);const cancelled=r.status==='CANCELLATION_REQUESTED';
       const action=cancelled?(status==='CANCELLED'?'cancellation approved':'cancellation rejected'):status.toLowerCase();
       const effect=!r.is_paid?'No paid balance change.':cancelled?(delta<0?Math.abs(delta)+' paid day(s) restored.':'Original leave stays approved and the balance is unchanged.'):r.days+' paid day(s) '+(delta>0?'used.':'released from reservation.');
       return success(saved,action,effect);});}
