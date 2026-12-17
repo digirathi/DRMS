@@ -198,6 +198,7 @@ const roleDashboards = {
 const pageTitles = {
 
   dashboard: "Dashboard",
+  data: "Data",
 
   employees: "Employees",
 
@@ -292,6 +293,7 @@ function currentUser() {
 
 
 function canAccess(view) {
+  if (view === "data") return Boolean(appState.backendUser && !appState.isMockBypass && appState.role === "Super Admin");
   if (["documents","performance"].includes(view)) return false;
   if (["directory","settings"].includes(view)) return Boolean(appState.backendUser);
   if (view==='payroll' && HRDomain.accessRole(appState.role)==='Employee') return Boolean(appState.backendUser);
@@ -1582,6 +1584,7 @@ function renderAll() {
     tickets: renderTickets,
 
     reports: renderReports,
+    data: () => { if (appState.activeView === "data") window.renderEmployeeData(); },
 
     settings: renderSettings
 
@@ -1619,6 +1622,7 @@ function setView(view) {
 
   appState.activeView = view;
   if (view === "dashboard") renderDashboard();
+  if (view === "data") window.renderEmployeeData();
 
   document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === view));
 

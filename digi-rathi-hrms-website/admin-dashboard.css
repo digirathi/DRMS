@@ -91,3 +91,32 @@
   .sa-identity { grid-template-columns:minmax(0,1fr); }
   #settings .module-actions button { flex:1 1 auto; white-space:normal; }
 }
+
+/* Super Admin Data */
+.ed-page { display:grid; gap:18px; font-variant-numeric:tabular-nums; }
+.ed-page .lb-title { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; }
+.ed-page label { display:grid; gap:5px; max-width:100%; font-size:.8rem; font-weight:600; }
+.ed-page select { min-width:0; width:100%; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:9px; padding:10px; }
+.ed-page .sa-stats strong { display:block; font-size:1.55rem; letter-spacing:-.035em; margin:8px 0; overflow-wrap:anywhere; }
+.ed-page .sa-stats span { font-size:.86rem; font-weight:600; }
+.ed-page h3 { margin-bottom:4px; }
+.ed-page p,.ed-page small { color:var(--muted-text); font-size:.8rem; }
+.ed-page .sa-panel p { margin:0 0 20px; }
+.ed-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+.ed-breakdown { display:flex; align-items:center; gap:24px; flex-wrap:wrap; }
+.ed-list { display:grid; gap:14px; flex:1 1 190px; max-height:290px; overflow:auto; }
+.ed-row { display:flex; align-items:center; flex-wrap:wrap; gap:7px; font-size:.84rem; }
+.ed-row span { flex:1; overflow-wrap:anywhere; }
+.ed-row > i { width:10px; height:10px; border-radius:50%; }
+.ed-row div { width:100%; background:var(--line); border-radius:6px; }
+.ed-row div i { display:block; height:8px; border-radius:6px; background:#3574d4; }
+.ed-ring,.ed-ring strong { display:grid; place-items:center; width:132px; height:132px; border-radius:50%; margin:auto; }
+.ed-ring strong { width:94px; height:94px; background:var(--panel); font-size:1.65rem; }
+.ed-scroll { overflow-x:auto; }
+.ed-columns { display:flex; align-items:end; gap:6px; }
+.ed-columns div { flex:1 0 40px; display:grid; justify-items:center; gap:7px; font-size:.82rem; }
+.ed-columns i { background:#109886; width:min(72%,50px); border-radius:5px 5px 0 0; }
+.ed-columns small { font-size:.72rem; }
+@container (max-width:800px) { .ed-grid { grid-template-columns:minmax(0,1fr); } }
+@container (max-width:420px) { .ed-page .sa-stats { grid-template-columns:minmax(0,1fr); } }
+

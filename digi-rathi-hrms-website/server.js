@@ -7,6 +7,7 @@ const {createSupabaseProxy,loadSupabaseEnvironment}=require('./supabase-proxy'),
 const TYPES = {'.html':'text/html; charset=utf-8','.js':'application/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.ico':'image/x-icon','.woff':'font/woff','.woff2':'font/woff2','.ttf':'font/ttf'};
 const PUBLIC = new Set(['index.html','app.js','workflows.js','payroll.js','styles.css','professional.css','preferences.js','interface.js','domain.js','modules.js','attendance-workflow.js','payroll-workflow.js','dates.js','modules.css','workplace.js','workplace.css','employee-domain.js','employee-workspace.js','employee-workspace.css','employee-payroll.js','employee-payroll.css','attendance-policy.js','attendance-policy-ui.js','attendance-policy.css','local-backend-ui.js','notifications-ui.js','notifications.css','supabase-ui.js','supabase.css']);
 PUBLIC.add('admin-dashboard.css');
+PUBLIC.add('employee-data.js');
 PUBLIC.add('employee-accounts.css');
 PUBLIC.add('attendance-page.js');
 PUBLIC.add('attendance-page.css');
