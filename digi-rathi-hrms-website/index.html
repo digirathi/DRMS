@@ -7,7 +7,7 @@
   <title>Digi Rathi HRMS</title>
   <link rel="stylesheet" href="assets/inter.css" />
   <link rel="stylesheet" href="styles.css?v=20261216.8" />
-  <link rel="stylesheet" href="professional.css?v=2.0.0" />
+  <link rel="stylesheet" href="professional.css?v=2.1.0" />
   <script src="preferences.js?v=2.0.0"></script>
   <link rel="stylesheet" href="modules.css?v=20261216">
   <link rel="stylesheet" href="workplace.css?v=4.0.0">
@@ -21,7 +21,26 @@
   <link rel="stylesheet" href="attendance-page.css?v=1.0.0">
 </head>
 
-<body class="auth-pending">
+<body class="auth-pending workspace-loading">
+  <div id="workspaceSkeleton" role="status">
+    <div class="skeleton-side" aria-hidden="true">
+      <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+    </div>
+    <div class="skeleton-main">
+      <div class="skeleton-top">
+        <img src="assets/digi-rathi-logo-cropped.png" alt="" />
+        <span>Loading workspace…</span>
+      </div>
+      <div class="skeleton-content" aria-hidden="true">
+        <i></i>
+        <div class="skeleton-cards"><div></div><div></div><div></div><div></div></div>
+        <div class="skeleton-panels">
+          <div><i></i><i></i><i></i><i></i><i></i></div>
+          <div><i></i><i></i><i></i><i></i></div>
+        </div>
+      </div>
+    </div>
+  </div>
   <a class="skip-link" href="#mainContent">Skip to content</a>
   <div class="glass-bg-blobs" aria-hidden="true">
     <div class="blob blob-1"></div>
@@ -374,7 +393,7 @@
   </script>
   <script src="attendance-policy.js?v=1.0.0"></script>
   <script src="domain.js?v=20261216.11"></script>
-  <script src="app.js?v=20261218.1"></script>
+  <script src="app.js?v=20261218.2"></script>
   <script src="employee-data.js?v=1"></script>
   <script src="payroll.js?v=2.0.0"></script>
   <script src="workflows.js?v=20261216"></script>

@@ -358,7 +358,7 @@ function init() {
 
   }
 
-  connectBackend();
+  return connectBackend();
 
 }
 
@@ -11218,4 +11218,11 @@ function openTodayAuditHistoryDrawer(empId) {
 
 
 
-window.addEventListener("DOMContentLoaded", init);
+window.addEventListener("DOMContentLoaded", async () => {
+  try {
+    await init();
+  } finally {
+    document.body.classList.remove("workspace-loading");
+    document.getElementById("workspaceSkeleton")?.remove();
+  }
+});
