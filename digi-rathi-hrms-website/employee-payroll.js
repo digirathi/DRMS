@@ -13,7 +13,7 @@
   const amount=n=>new Intl.NumberFormat('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}).format(Number(n)||0);
   const validStatement=r=>['grossPay','totalDeductions','netPay'].every(k=>r[k]!==null&&r[k]!==undefined&&r[k]!==''&&Number.isFinite(Number(r[k])))&&Number(r.grossPay)>=0&&Number(r.totalDeductions)>=0&&Math.abs(Number(r.grossPay)-Number(r.totalDeductions)-Number(r.netPay))<.02;
   function slipMarkup(slip,sample=false){
-    const r=slip.item,company=appState.companySettings||{},logo=document.querySelector('.sidebar-brand img')?.src||'assets/digi-rathi-logo-cropped.png';
+    const r=slip.item,company=appState.companySettings||{},logo=document.querySelector('.auth-brand img')?.src||'assets/digi-rathi-logo-cropped.png';
     const identity=rows=>`<dl>${rows.map(([key,value])=>`<div><dt>${e(key)}</dt><dd>${e(value===null||value===undefined||value===''?'—':value)}</dd></div>`).join('')}</dl>`;
     const left=[['Name',r.name],['Designation',r.designation],['Department',r.department],['Location',r.location],['Effective work days',r.payableDays],['LOP days',r.lwpDays]];
     const right=[['Employee ID',r.employeeId],['PAN No.',r.statutory?.pan||r.pan],['UAN',r.statutory?.uan||r.uan]];
