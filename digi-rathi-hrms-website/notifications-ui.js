@@ -77,8 +77,8 @@
    const policies=()=>`<section class="ap-card"><div class="lb-title"><div><h3>Annual leave policies</h3><p>Annual lump-sum quotas are granted through explicit assignment.</p></div>${btn('Add leave policy','policy','',true,'plus')}</div>${table(['Policy','Annual quota','Status','Action'],d.leaveTypes.map(t=>[e(t.name)+'<small>'+e(t.code)+' · '+(t.isPaid?'Paid':'Unpaid')+'</small>',t.leavesAllowedPerYear+' days',t.active?'Active':'Archived',btn('Configure','policy',t.id,false,'sliders-horizontal')]))}</section>`;
    const heading=`<header class="lb-title"><div><h2>${sa()?'Leave management':admin()?'Leave workspace':'My leave'}</h2>
      ${sa()?`<p>${D.date(E.companyDate())} · India time</p>`:''}</div><div class="module-actions">
-     ${btn('Refresh','refresh','','','refresh-cw')}${sa()?btn('Audit history','leave-audit','','','history')+btn('Record absence','manual','','','calendar-plus'):''}
-     ${btn('Apply for leave','apply','',true,'plus')}</div></header>`;
+     ${btn('Refresh','refresh','','','refresh-cw')}${sa()?btn('Audit history','leave-audit','','','history')+btn('Record absence','manual','','','calendar-plus')+btn('Assign leave','assign','',true,'users'):''}
+     ${btn('Apply for leave','apply','',!sa(),'plus')}</div></header>`;
    if(!sa()){root.innerHTML=`<div class="hn-stack">${heading}${delivery()}${personal()}${requestPanel()}</div>`;return;}
    const filters=requestFilters();
    const cards=[['REVIEW','Needs my review','clipboard-check'],['TODAY','On leave today','calendar-days'],['WEEK','Next 7 days','calendar-range'],['ALL','All requests','layers']];
@@ -109,7 +109,7 @@
   const d=data(),availableYears=[...new Set([Number(E.companyDate().slice(0,4)),...d.balances.map(b=>b.year)])].sort((a,b)=>b-a);
   const rows=d.balances.filter(b=>b.year===balanceYear).sort((a,b)=>name(a.employee_id).localeCompare(name(b.employee_id)));
   return `<section class="ap-card"><header class="lb-title"><div><h3>Employee balances</h3><p>Annual quotas, paid days used, reservations and remaining balances.</p></div>
-    <div class="module-actions">${btn('Assign policy','assign','','','users')}</div></header>
+    <div class="module-actions">${btn('Assign leave','assign','','','users')}</div></header>
     ${U.select('Balance year','hnBalanceYear',availableYears.map(year=>[String(year),String(year)]),String(balanceYear))}
     ${rows.length?table(['Employee & policy','Opening','Used','Reserved','Adjustments','Carry-forward','Available','Actions'],rows.map((b,i)=>{
       const policy=d.leaveTypes.find(t=>t.id===b.type_id);
@@ -163,28 +163,50 @@
     }))+ (result.next?btn('Show older entries','leave-audit',result.next,false,'arrow-down'):''):note('No audit entries yet.'));
  }
  function assign(){
-  const types=activePolicies().filter(t=>t.isPaid),staff=employees.filter(p=>p.status==='Active'),departments=[...new Set(staff.map(p=>p.department))].sort();
-  U.dialog('Assign policy','Grant annual leave entitlement to selected employees.',`<div class="module-form">
+  const types=activePolicies().filter(t=>t.isPaid&&t.leavesAllowedPerYear>0);
+  if(!types.length){
+    leaveTab='policies';
+    showLeave('[data-hr-action="policy"]');
+    return showToast('Set an annual quota above zero on an active paid policy first.');
+  }
+  const current=Number(E.companyDate().slice(0,4));
+  const staff=employees.filter(p=>p.status==='Active').sort((a,b)=>a.name.localeCompare(b.name));
+  const departments=[...new Set(staff.map(p=>p.department))].sort();
+  U.dialog('Assign leave','January to December · Annual paid leave',`<div class="module-form">
     ${U.select('Paid policy','typeId',types.map(t=>[t.id,t.name+' · '+t.leavesAllowedPerYear+' days/year']))}
-    ${U.field('Allocation year','year',E.companyDate().slice(0,4),'number','required min="2020" max="2100"')}
-    ${U.field('Prorate from (optional)','prorateFrom','','text','placeholder="DD/MM/YYYY"')}
+    ${U.select('Leave year','year',[current,current+1].map(y=>[String(y),'Jan – Dec '+y]),String(leaveTab==='balances'&&balanceYear===current+1?balanceYear:current))}
     ${U.select('Assign to','scope',[['selected','Selected employees'],['department','Department'],['company','All active employees']])}
     <div data-assignment-department hidden>${U.select('Department','department',departments)}</div>
-    <label data-assignment-employees>Employees<select name="employeeIds" multiple size="6">${staff.map(p=>`<option value="${e(p.id)}">${e(p.name)} · ${e(p.department)}</option>`).join('')}</select></label></div>
+    <label class="wide" data-assignment-employees>Employees<select name="employeeIds" multiple size="6">${staff.map(p=>`<option value="${e(p.id)}">${e(p.name)} · ${e(p.id)} · ${e(p.department)}</option>`).join('')}</select></label></div>
+    ${note('Employees who join after January receive leave for their joining month through December, rounded down to the nearest half-day. A July joiner receives 6 of 12 days.')}
     ${U.area('Audit reason','reason','','required minlength="5" maxlength="500"')}`,async(v,form)=>{
-    const ids=v.scope==='company'?staff.map(p=>p.id):v.scope==='department'?staff.filter(p=>p.department===v.department).map(p=>p.id):Array.from(form.elements.employeeIds.selectedOptions,x=>x.value);
-    const p=types.find(t=>t.id===v.typeId),year=Number(v.year),from=v.prorateFrom?D.isoDate(v.prorateFrom):null;
-    D.requireValue(p&&ids.length,'Choose a paid policy and employees.');
-    D.requireValue(!v.prorateFrom||from?.startsWith(String(year)+'-'),'Enter a proration date in the allocation year.');
-    let quota=p.leavesAllowedPerYear;
-    if(from)quota=Math.floor(quota*(Date.parse(String(year+1)+'-01-01')-Date.parse(from))/(Date.parse(String(year+1)+'-01-01')-Date.parse(String(year)+'-01-01'))*2)/2;
-    const expectedVersions=Object.fromEntries(ids.map(id=>[id,data().balances.find(b=>b.employee_id===id&&b.type_id===p.id&&b.year===year)?.version||0]));
-    const payload={typeId:p.id,employeeIds:ids,year,prorateFrom:from,policyVersion:p.version,expectedVersions,reason:v.reason};
-    U.dialog('Change Summary Preview','Review the annual policy assignment before saving.',U.details([
-      ['Policy',p.name],['Employees',ids.length>10?ids.length+' employees':ids.map(name).join(', ')],['Year',year],['Opening quota',quota+' days per employee'],
-      ['Balance effect','Opening quota replaced. Used days, reservations and adjustments are retained.'],['Reason',v.reason]
-    ]),async()=>saved((await call('/api/admin/leave/assign',payload)).message),'Confirm annual assignment');
+    const employeeIds=v.scope==='company'?staff.map(p=>p.id):v.scope==='department'?staff.filter(p=>p.department===v.department).map(p=>p.id):Array.from(form.elements.employeeIds.selectedOptions,x=>x.value);
+    const p=types.find(t=>t.id===v.typeId);
+    D.requireValue(p&&employeeIds.length,'Choose a paid policy and employees.');
+    await previewAssignment(p,{typeId:p.id,employeeIds,year:Number(v.year),policyVersion:p.version,reason:v.reason});
   },'Preview assignment');
+ }
+ async function previewAssignment(policy,payload){
+  const endpoint='/api/admin/leave/assign';
+  const {rows}=await apiRequest(endpoint+'/preview',{method:'POST',body:JSON.stringify(payload),signal:AbortSignal.timeout(60000)});
+  const missing=rows.filter(r=>r.missing);
+  if(missing.length){
+    U.dialog('Enter missing joining dates','These dates apply only to this assignment. Saved onboarding dates are used for everyone else.',
+      '<div class="module-form">'+missing.map(({id},i)=>U.field(name(id)+' · '+id,'joined'+i,'','date','required max="'+payload.year+'-12-31"')).join('')+'</div>',
+      async values=>previewAssignment(policy,{...payload,joiningDates:Object.fromEntries(missing.map(({id},i)=>[id,values['joined'+i]]))}),'Preview assignment');
+    return;
+  }
+  const expectedVersions=Object.fromEntries(rows.map(r=>[r.id,r.version]));
+  U.dialog('Review leave assignment',policy.name+' · Jan – Dec '+payload.year+' · '+policy.leavesAllowedPerYear+' days/year',
+    table(['Employee','Joined','Months','Previous quota','New quota','Available'],rows.map(r=>[
+      e(name(r.id)+' · '+r.id),e(D.date(r.joined)),r.months,r.previous,r.quota,r.available
+    ]))+note('The new quota replaces the previous quota. Used days, pending reservations, carry-forward and adjustments are retained.')+note('Reason: '+payload.reason),
+    async()=>{
+      const result=await apiRequest(endpoint,{method:'POST',body:JSON.stringify({...payload,expectedVersions}),signal:AbortSignal.timeout(60000)});
+      balanceYear=payload.year;
+      leaveTab='balances';
+      await saved(result.message);
+    },'Confirm assignment');
  }
  function cycleFields(cycle){
   return U.select('Month','month',Array.from({length:12},(_,i)=>[String(i+1),new Date(2026,i,1).toLocaleDateString('en-GB',{month:'long'})]),String(Number(cycle.slice(5,7))))+

@@ -103,7 +103,7 @@ test('leave previews, policy rules, balance movements and audit records agree wi
       allowedUnderProbation:false,allowedUnderNoticePeriod:false,carryForwardEnabled:true,maximumCarryForward:3,encashmentEnabled:true,
       encashmentMinBalance:2,encashmentMaxDays:2,reason});
     const data=await bootstrap(admin),policy=data.hr.leaveTypes.find(p=>p.code==='FPAID'),employee=data.employees.find(p=>p.id===staff.id);
-    await request(admin,'/api/admin/leave/assign','POST',200,{typeId:policy.id,policyVersion:policy.version,year:2026,employeeIds:[staff.id],reason});
+    await request(admin,'/api/admin/leave/assign','POST',200,{typeId:policy.id,policyVersion:policy.version,year:2026,employeeIds:[staff.id],joiningDates:{[staff.id]:'2025-01-01'},reason});
     await request(admin,'/api/v1/employees/'+staff.id,'PUT',200,{probationUntil:'2026-10-20',noticeStart:'2026-10-23',noticeEnd:'2026-10-24',version:employee.version,reason});
     await request(staff.client,'/api/v1/leave/requests','POST',400,leave('2026-10-20',policy.id));
     await request(staff.client,'/api/v1/leave/requests','POST',400,leave('2026-10-23',policy.id));
@@ -181,3 +181,40 @@ test('bulk payroll changes are atomic, payout uses approved bank details, and ho
   }finally{await h.close();}
 });
 
+
+test('calendar leave uses each saved joining month, previews legacy dates and saves atomically',async()=>{
+  const h=await harness();
+  try{
+    const admin=await h.setup(),staff=[],clients=[];
+    for(const month of ['01','07','12','legacy']){
+      const emp=await(await h.add(admin,month+'@example.test')).activate();
+      staff.push(emp.id);
+      clients.push(emp.client);
+      if(month!=='legacy')h.db.prepare('INSERT INTO employee_onboarding(employee_id,record) VALUES(?,?)')
+        .run(emp.id,h.nativeAuth.seal({joiningDate:'2026-'+month+'-25'}));
+    }
+    await request(admin,'/api/admin/leave/policies','PUT',200,{version:0,name:'Annual paid',code:'APD',isPaid:true,leavesAllowedPerYear:10,reason});
+    const p=(await bootstrap(admin)).hr.leaveTypes.find(p=>p.code==='APD');
+    const input={employeeIds:staff,year:2026,typeId:p.id,policyVersion:p.version,reason};
+    const path='/api/admin/leave/assign';
+    const preview=async v=>(await request(admin,path+'/preview','POST',200,v)).rows;
+    const rows=await preview(input);
+    assert.deepEqual(rows.map(r=>r.quota),[10,5,0.5,undefined]);
+    assert.equal(rows[3].missing,true);
+    await request(admin,path,'POST',400,input);
+    assert.equal((await bootstrap(admin)).hr.balances.filter(b=>b.type_id===p.id).length,0);
+    input.joiningDates={[staff[1]]:'2025-01-01',[staff[3]]:'2026-04-12'};
+    assert.deepEqual((await preview(input)).map(r=>r.quota),[10,5,0.5,7.5]);
+    await request(admin,path,'POST',200,input);
+    assert.deepEqual((await preview(input)).map(r=>r.previous),[10,5,0.5,7.5]);
+    await request(admin,path,'POST',409,input);
+    const first=staff[0];
+    await request(clients[0],'/api/v1/leave/requests','POST',201,leave('2026-10-21',p.id));
+    h.db.prepare('UPDATE leave_balances SET used=1,adjustments=0.5 WHERE employee_id=? AND type_id=?').run(first,p.id);
+    const repeat={...input,employeeIds:[first],expectedVersions:{[first]:(await preview(input))[0].version}};
+    await request(admin,path,'POST',200,repeat);
+    assert.equal((await preview(repeat))[0].available,8.5);
+    assert.deepEqual((await preview({...input,year:2027})).map(r=>r.quota),[10,10,10,10]);
+    await request(admin,path+'/preview','POST',400,{...input,joiningDates:{[staff[3]]:'2027-01-01'}});
+  }finally{await h.close();}
+});

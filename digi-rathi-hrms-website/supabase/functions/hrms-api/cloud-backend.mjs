@@ -141,6 +141,7 @@ function createCloudBackend({
     audit
   });
   const hr = createHR({
+    readJoiningDate: record => nativeAuth.unseal(record).joiningDate,
     db,
     now,
     check,

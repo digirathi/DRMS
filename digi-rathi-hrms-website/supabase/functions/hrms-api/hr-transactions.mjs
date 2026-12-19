@@ -38,6 +38,7 @@ const policyDefaults = {
   active: true
 };
 function createHR({
+  readJoiningDate,
   db,
   now,
   check,
@@ -537,47 +538,39 @@ function createHR({
       });
       return true;
     }
-    if (route === '/api/admin/leave/assign' && method === 'POST') {
-      sa(a);
-      const v = await body(),
-        p = (await types()).find(t => t.id === v.typeId && t.active && t.isPaid),
-        year = Number(v.year),
-        note = D.reason(v.reason);
-      check(p, 'Choose an active paid policy.');
-      check(Number.isInteger(year) && year >= Number(today().slice(0, 4)) && year <= Number(today().slice(0, 4)) + 1, 'Choose the current or next calendar year.');
-      check(Array.isArray(v.employeeIds) && v.employeeIds.length > 0 && v.employeeIds.length <= 500, 'Select employees for policy assignment.');
-      const ids = [...new Set(v.employeeIds)];
-      let quota = p.leavesAllowedPerYear;
-      if (v.prorateFrom) {
-        const from = D.isoDate(v.prorateFrom);
-        check(from && from.slice(0, 4) === String(year), 'Proration date must be within the allocation year.');
-        quota = Math.floor(quota * ((Date.parse(`${year + 1}-01-01`) - Date.parse(from)) / (Date.parse(`${year + 1}-01-01`) - Date.parse(`${year}-01-01`))) * 2) / 2;
+  if((route==='/api/admin/leave/assign'||route==='/api/admin/leave/assign/preview')&&method==='POST'){
+    sa(a);
+    const v=await body(),preview=route.endsWith('/preview'),year=Number(v.year),current=Number(today().slice(0,4));
+    const note=D.reason(v.reason);
+    check(year===current||year===current+1,'Choose the current or next calendar year.');
+    check(Array.isArray(v.employeeIds)&&v.employeeIds.length&&v.employeeIds.length<=500,'Select 1 to 500 employees.');
+    const ids=[...new Set(v.employeeIds)],rows=[];
+    await tx(async ()=>{
+      const p=(await types()).find(t=>t.id===v.typeId&&t.active&&t.isPaid);
+      check(p&&p.leavesAllowedPerYear>0,'Choose an active paid policy with an annual quota.');
+      check(v.policyVersion===p.version,'Policy changed. Preview the assignment again.',409);
+      for(const id of ids){
+        const employee=await person(id);
+        check(employee?.active,'Selected employee is inactive or missing.');
+        const record=await get('SELECT record FROM employee_onboarding WHERE employee_id=?',id);
+        const joined=D.isoDate(record?readJoiningDate(record.record):v.joiningDates?.[id]);
+        if(!joined&&preview&&!record){rows.push({id,missing:true});continue;}
+        check(joined,'A valid joining date is required for '+employee.name+'.');
+        check(joined<=year+'-12-31',employee.name+' joins after the selected leave year.');
+        const months=joined<year+'-01-01'?12:13-Number(joined.slice(5,7));
+        const quota=months===12?p.leavesAllowedPerYear:Math.floor(p.leavesAllowedPerYear*months*2/12)/2;
+        const b=await balance(id,p.id,year),available=b.available+quota-b.opening;
+        check(available>=0,employee.name+': quota cannot be lower than used and reserved leave.');
+        rows.push({id,joined,months,quota,previous:b.opening,available,version:b.version});
+        if(preview)continue;
+        check(Number(v.expectedVersions?.[id]??0)===b.version,'An employee balance changed. Refresh and preview again.',409);
+        await run('INSERT INTO leave_balances(employee_id,type_id,year,opening) VALUES(?,?,?,?) ON CONFLICT(employee_id,type_id,year) DO UPDATE SET opening=excluded.opening,version=leave_balances.version+1',id,p.id,year,quota);
+        await log(a,'POLICY_ASSIGNMENT',id,{typeId:p.id,year,previousOpening:b.opening,opening:quota,available,note,joiningDate:joined,months,dateSource:record?'onboarding':'manual'});
       }
-      await tx(async () => {
-        check(v.policyVersion===p.version&&(await types()).find(t=>t.id===p.id)?.version===p.version, 'Policy changed. Preview the assignment again.', 409);
-        for (const id of ids) {
-          check((await person(id))?.active, 'Selected employee is inactive or missing.');
-          const b = await balance(id, p.id, year);
-          check(Number(v.expectedVersions?.[id] ?? 0) === b.version, 'An employee balance changed. Refresh and preview again.', 409);
-          check(b.available+quota-b.opening>=0, 'Annual quota cannot be lower than used and reserved leave.');
-          await run('INSERT INTO leave_balances(employee_id,type_id,year,opening) VALUES(?,?,?,?) ON CONFLICT(employee_id,type_id,year) DO UPDATE SET opening=excluded.opening,version=leave_balances.version+1', id, p.id, year, quota);
-          await log(a, 'POLICY_ASSIGNMENT', id, {
-            typeId: p.id,
-            year,
-            previousOpening: b.opening,
-            opening: quota,
-            available:b.available+quota-b.opening,
-            note,
-            prorateFrom: v.prorateFrom || null
-          });
-        }
-      });
-      reply(200, {
-        success: true,
-        message: `Annual policy assigned to ${ids.length} employee(s). Opening quota ${quota} day(s); existing used and reserved days retained.`
-      });
-      return true;
-    }
+    });
+    reply(200,preview?{rows}:{success:true,message:'Leave assigned to '+ids.length+' employee(s) for '+year+'.'});
+    return true;
+  }
     if(route==='/api/v1/salary-slips/bulk'&&method==='POST'){
       sa(a);
       const v=await body(),cycle=payrollCycle(v);
