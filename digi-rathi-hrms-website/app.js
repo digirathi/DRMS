@@ -405,6 +405,7 @@ async function connectBackend() {
 
 
 async function hydrateAuthenticatedApp(me) {
+  document.getElementById("workspaceSkeleton")?.classList.add("loading-dashboard");
 
   appState.backendConnected = true;
 

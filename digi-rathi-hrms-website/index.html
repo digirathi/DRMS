@@ -7,7 +7,7 @@
   <title>Digi Rathi HRMS</title>
   <link rel="stylesheet" href="assets/inter.css" />
   <link rel="stylesheet" href="styles.css?v=20261216.8" />
-  <link rel="stylesheet" href="professional.css?v=2.2.2" />
+  <link rel="stylesheet" href="professional.css?v=2.2.3" />
   <script src="preferences.js?v=2.0.0"></script>
   <link rel="stylesheet" href="modules.css?v=20261216">
   <link rel="stylesheet" href="workplace.css?v=4.0.0">
@@ -22,14 +22,22 @@
 </head>
 
 <body class="auth-pending workspace-loading">
-  <div id="workspaceSkeleton" role="status">
+  <div id="workspaceSkeleton" role="status" aria-label="Loading">
+    <div class="skeleton-signin" aria-hidden="true">
+      <div class="skeleton-top"><i></i><i></i></div>
+      <div class="skeleton-heading"><i></i><i></i></div>
+      <div class="skeleton-field"><i></i><i></i></div>
+      <div class="skeleton-field"><i></i><i></i></div>
+      <div class="skeleton-links"><i></i><i></i></div>
+      <i class="skeleton-submit"></i>
+    </div>
     <div class="skeleton-side" aria-hidden="true">
       <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
     </div>
-    <div class="skeleton-main">
+    <div class="skeleton-main" aria-hidden="true">
       <div class="skeleton-top">
-        <img src="assets/digi-rathi-logo-cropped.png" alt="" />
-        <span>Loading workspace…</span>
+        <i></i>
+        <i></i>
       </div>
       <div class="skeleton-content" aria-hidden="true">
         <i></i>
@@ -406,7 +414,7 @@
   </script>
   <script src="attendance-policy.js?v=1.0.0"></script>
   <script src="domain.js?v=20261219.2"></script>
-  <script src="app.js?v=20261218.3"></script>
+  <script src="app.js?v=20261219.4"></script>
   <script src="feature-search.js?v=1"></script>
   <script src="employee-data.js?v=1"></script>
   <script src="payroll.js?v=2.0.0"></script>
@@ -423,7 +431,7 @@
   <script src="attendance-policy-ui.js?v=1.1.0"></script>
   <script src="attendance-page.js?v=1.0.0"></script>
   <script src="employee-import.js?v=20261219.2"></script>
-  <script src="local-backend-ui.js?v=20261219.3"></script>
+  <script src="local-backend-ui.js?v=20261219.4"></script>
   <script src="notifications-ui.js?v=1.4.0"></script>
   <script src="supabase-ui.js?v=20261219.2"></script>
 </body>
