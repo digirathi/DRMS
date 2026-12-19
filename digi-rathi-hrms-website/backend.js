@@ -142,7 +142,7 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
       const {kind,mime,base64}=await body(req),company=kind==='company';
       check((company||kind==='profile')&&typeof base64==='string','Choose a profile or company image.');
       const bytes=Buffer.from(base64,'base64');
-      check(bytes.length<=1048576,'Image must be up to 1 MB.');
+      check(bytes.length<=200*1024,'Image must be up to 200 KB.');
       const valid=mime==='image/jpeg'&&bytes[0]===255&&bytes[1]===216 ||
         mime==='image/png'&&bytes.subarray(0,8).toString('hex')==='89504e470d0a1a0a' ||
         mime==='image/webp'&&bytes.subarray(0,4).toString()==='RIFF'&&bytes.subarray(8,12).toString()==='WEBP';

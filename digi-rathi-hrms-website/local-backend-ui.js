@@ -402,13 +402,13 @@
     const p={role:'EMPLOYEE',shift:'09:00 AM - 06:00 PM',joiningDate:E.companyDate(),assetIds:[],hra:0,specialAllowance:0,otherEarnings:0,manualDeductions:0};
     const names=[...stages.map(([title])=>title),'Review & create'];
     const notes=[
-      'Use a 10-digit mobile number. Photos and documents together can total up to 8 MB.',
+      'Use a 10-digit mobile number. Images up to 200 KB each. Photos and documents together can total up to 8 MB.',
       'Enter the person to contact in an emergency.',
       'DRMS generates the employee ID and activates the account on creation. Shifts may end the following day.',
       'Enter monthly amounts in rupees. Payroll uses gross earnings. The breakdown and deductions are saved in this record.',
       'Optional. Complete all bank fields except UPI if adding an account. These details stay in the onboarding record and do not change approved payroll banking.',
       'Select available inventory to assign on creation. You can also record other equipment in the notes.',
-      'Optional. Upload PDF, JPG or PNG documents and a PDF, DOC or DOCX resume. Total limit including photo is 8 MB.',
+      'Optional. Upload PDF, JPG or PNG documents and a PDF, DOC or DOCX resume. Images up to 200 KB each. Total limit including photo is 8 MB.',
       status.configured?'Creating this account sends a welcome email with the employee ID, a temporary password and a first-login link.':'Email is not configured. Save the account and resend the welcome email after setup.'
     ];
     const inventory=data.extra?.assets?.filter(a=>a.status==='Available')||[];
@@ -434,6 +434,7 @@
       if(step===3)html+='<p class="lb-notice" id="obPay" aria-live="polite"></p>';
       if(step===5)html+=inventory.length?inventory.map(x=>`<p><label><input type="checkbox" name="assets" value="${e(x.id)}" ${p.assetIds.includes(x.id)?'checked':''}> ${e(assetLabel(x.id))}</label></p>`).join(''):'<p>No available inventory.</p>';
       if(review)html+=mailConfigurationIssues(status)+'<label><input required type="checkbox" name="confirm"> I verified the official email address, access and employee details.</label>';
+      if(!step)html='<p><button type="button" class="secondary-button" id="excelOnboard">Onboard from Excel</button> · Download a template or upload one or more employees</p>'+html;
       let saving=false;
       U.dialog('Onboard employee · '+names[step],`Step ${step+1} of ${names.length}`,`<nav class="ob-steps" aria-label="Onboarding steps">${nav}</nav><p class="lb-notice">${notes[step]}</p>${html}`,
         async (_,form)=>{
@@ -455,6 +456,7 @@
           }finally{saving=false;}
         },review?(status.configured?'Create account & send welcome email':'Create account'):'Next');
       const modal=document.getElementById('moduleDialog'),form=modal.querySelector('form');
+      if(!step)form.querySelector('#excelOnboard').onclick=()=>openEmployeeImport({actor,status,reload,deliveryLabel:welcomeStatus});
       modal.scrollTop=0;
       form.autocomplete='off';
       if(step)form.querySelector('footer').insertAdjacentHTML('afterbegin',`<button type="button" class="secondary-button" data-step="${step-1}">Back</button>`);
@@ -464,6 +466,7 @@
         for(const [key,value] of values){
           if(value instanceof File){
             if(!value.name)continue;
+            if(/\.(png|jpe?g|webp)$/i.test(value.name)||value.type.startsWith('image/'))D.requireValue(value.size<=200*1024,'Images must be 200 KB or less.');
             D.requireValue(value.size>0&&value.size<=8388608,'Choose a non-empty file up to 8 MB.');
             p[key]={name:value.name,base64:await new Promise((resolve,reject)=>{
               const reader=new FileReader();

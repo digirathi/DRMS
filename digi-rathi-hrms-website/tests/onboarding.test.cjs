@@ -68,3 +68,66 @@ test('full onboarding is atomic, private, and assigns available inventory',async
     assert.equal((await admin.call('/api/v1/employees/'+later.body.employee.id+'/welcome-email','POST',{})).status,200);
   }finally{await h.close();}
 });
+test('Excel template round trips one or multiple profiles with real Excel dates and text account numbers',async()=>{
+  const Excel=require('../exceljs.min.js');
+  const {template,read,columns}=require('../employee-import.js');
+  const book=new Excel.Workbook();
+  await book.xlsx.load(await template(Excel));
+  const sheet=book.getWorksheet('Employees');
+  const add=fields=>sheet.addRow(columns.map(([key])=>fields[key]??null));
+  add({...profile,dateOfBirth:new Date('1996-04-02T00:00:00Z')});
+  const parse=async()=>read(Excel,await book.xlsx.writeBuffer(),'HR Admin');
+  assert.deepEqual(await parse(),[{n:2,profile:D.onboarding(profile)}]);
+  const row=add({...profile,email:'second@example.test'});
+  assert.equal((await parse()).length,2);
+  row.getCell(columns.findIndex(([key])=>key==='email')+1).value=profile.email.toUpperCase();
+  await assert.rejects(parse(),/Row 3.*Duplicate/);
+  row.getCell(columns.findIndex(([key])=>key==='role')+1).value='HR_ADMIN';
+  await assert.rejects(parse(),/Row 3.*access/);
+});
+test('200 KB per image applies to photos and document images',()=>{
+  const image=size=>({name:'card.jpg',base64:Buffer.concat([Buffer.from([255,216,255]),Buffer.alloc(size-3)]).toString('base64')});
+  for(const key of ['profilePhoto','panUpload']){
+    assert.ok(D.onboarding({...profile,[key]:image(204800)}));
+    assert.throws(()=>D.onboarding({...profile,[key]:image(204801)}),/200 KB/);
+  }
+});
+
+test('Excel review defers welcome mail and sends only to selected successful accounts',async()=>{
+  const Excel=require('../exceljs.min.js'),fs=require('node:fs'),vm=require('node:vm');
+  const {template,columns}=require('../employee-import.js');
+  const book=new Excel.Workbook();
+  await book.xlsx.load(await template(Excel));
+  for(const email of ['one@example.test','two@example.test','existing@example.test']){
+    book.getWorksheet('Employees').addRow(columns.map(([key])=>({...profile,email})[key]??null));
+  }
+  const calls=[],modal={open:true,querySelector:()=>({})};
+  let screen;
+  const context={
+    HRDomain:D,ExcelJS:Excel,Date,AbortSignal,escapeHtml:String,
+    document:{getElementById:()=>modal,createElement:()=>({}),head:{append:script=>script.onload()}},
+    appState:{backendUser:{},role:'HR Admin'},currentUser:()=>({id:'admin'}),
+    HRWorkspaceUI:{dialog:(title,subtitle,body,submit)=>{screen={title,body,submit};}},
+    renderAll(){},FormData:class{getAll(){return ['1'];}},
+    async apiRequest(path,options){
+      const body=JSON.parse(options.body);
+      calls.push({path,body});
+      if(body.profile?.email==='existing@example.test')throw Error('Already exists');
+      return body.profile?{employee:{id:'id'+calls.length}}:{emailDelivery:{status:'PENDING'}};
+    }
+  };
+  vm.runInNewContext(fs.readFileSync(require.resolve('../employee-import.js'),'utf8'),context);
+  context.openEmployeeImport({actor:'admin',status:{configured:true},reload:async()=>{},deliveryLabel:String});
+  const form={isConnected:true,querySelector:()=>({}),querySelectorAll:()=>[]};
+  await screen.submit({workbook:{name:'staff.xlsx',arrayBuffer:()=>book.xlsx.writeBuffer()}},form);
+  assert.equal(calls.length,0);
+  await screen.submit({},form);
+  assert.equal(calls.length,3);
+  assert.ok(calls.every(c=>c.body.sendWelcome===false));
+  assert.match(screen.title,/2 of 3 onboarded/);
+  assert.match(screen.body,/Already exists/);
+  await screen.submit({},form);
+  assert.equal(calls.length,4);
+  assert.equal(calls[3].path,'/api/v1/employees/id2/welcome-email');
+  assert.match(screen.body,/PENDING/);
+});

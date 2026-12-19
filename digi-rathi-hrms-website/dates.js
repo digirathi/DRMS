@@ -1,4 +1,4 @@
-/* ISO values remain in records/forms; every displayed full date is DD/MM/YYYY. */
+/* ISO values remain in records/forms; text uses DD/MM/YYYY and native controls use the device locale. */
 (() => {
   const months={jan:'01',feb:'02',mar:'03',apr:'04',may:'05',jun:'06',jul:'07',aug:'08',sep:'09',oct:'10',nov:'11',dec:'12'};
   window.displayDate=HRDomain.date;
@@ -6,15 +6,21 @@
   window.standardizeDates=function(root=document.body){
     const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let node;
     while(node=walker.nextNode()){if(node.parentElement?.closest('script,style,textarea,input,[contenteditable]'))continue;const next=textDates(node.nodeValue);if(next!==node.nodeValue)node.nodeValue=next;}
-    root.querySelectorAll('input[type="date"]:not([data-date-iso])').forEach(input=>{
-      input.dataset.dateIso='true';const display=document.createElement('input');display.type='text';display.inputMode='numeric';display.placeholder='DD/MM/YYYY';display.className=input.className;display.style.cssText=input.style.cssText;
-      display.value=input.value?HRDomain.date(input.value):'';display.required=input.required;display.disabled=input.disabled;display.readOnly=input.readOnly;display.maxLength=10;
-      display.setAttribute('aria-label',(input.getAttribute('aria-label')||input.labels?.[0]?.textContent?.trim()||input.name||'Date')+' (DD/MM/YYYY)');
-      input.type='hidden';input.after(display);
-      function sync(commit){const iso=HRDomain.isoDate(display.value);let error='';if(display.value&&!iso)error='Enter a valid date as DD/MM/YYYY.';else if(iso&&input.min&&iso<input.min)error='Choose '+HRDomain.date(input.min)+' or later.';else if(iso&&input.max&&iso>input.max)error='Choose '+HRDomain.date(input.max)+' or earlier.';display.setCustomValidity(error);input.value=error?'':iso;if(commit&&!error){input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));}}
-      display.addEventListener('input',()=>sync(false));display.addEventListener('change',()=>sync(true));
+    // Keep date-only values in ISO format for form submission and native constraints.
+    root.querySelectorAll('input[placeholder="DD/MM/YYYY"]:not([type="date"])').forEach(input=>{
+      const iso=HRDomain.isoDate(input.value);
+      input.type='date';
+      input.removeAttribute('inputmode');
+      input.removeAttribute('maxlength');
+      input.defaultValue=HRDomain.isoDate(input.defaultValue);
+      input.value=iso;
     });
   };
+  document.addEventListener('click',event=>{
+    const field=event.target;
+    if(!event.isTrusted||!field.matches?.('input[type="date"],input[type="month"],input[type="datetime-local"]')||field.disabled||field.readOnly)return;
+    try{field.showPicker?.();}catch{/* The browser still provides its built-in picker button. */}
+  });
   let pending=false;new MutationObserver(()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;standardizeDates();});}).observe(document.body,{childList:true,subtree:true,characterData:true});
   standardizeDates();
 })();

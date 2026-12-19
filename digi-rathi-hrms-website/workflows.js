@@ -262,7 +262,7 @@ function textareaField(label, name, options = {}) {
 function uploadField(label, name, accept, required = true) {
   const fileName = workflowState.data[name] || "";
   return `<label class="field upload-field"><span>${label}${required ? "" : " <small>(optional)</small>"}</span><span>${fileName ? escapeHtml(fileName) : "Choose a secure file"}</span>
-    <input type="file" name="${name}" accept="${accept}" ${required && !workflowState.uploadTokens[name] ? "required" : ""} data-file-field="${name}" /></label>`;
+    <input type="file" name="${name}" accept="${accept}" ${required && !workflowState.uploadTokens[name] ? "required" : ""} data-file-field="${name}" />${accept.includes("image/")?"<small>Images up to 200 KB</small>":""}</label>`;
 }
 
 function checkboxField(label, name) {
@@ -799,6 +799,11 @@ function bindWorkflowEvents() {
   root.querySelectorAll("[data-calendar-view]").forEach((button) => button.addEventListener("click", () => { collectWorkflowData(false); workflowState.calendarView = button.dataset.calendarView; renderWorkflow(); }));
   root.querySelectorAll("[data-file-field]").forEach((input) => input.addEventListener("change", () => {
     const file = input.files?.[0] || null;
+    if(file && (file.type.startsWith('image/') || /.(jpg|jpeg|png|webp)$/i.test(file.name)) && file.size>200*1024){
+      input.value='';
+      showToast('Images must be 200 KB or less.');
+      return;
+    }
     workflowState.files[input.dataset.fileField] = file;
     if (file) delete workflowState.uploadTokens[input.dataset.fileField];
     workflowState.data[input.dataset.fileField] = file?.name || "";

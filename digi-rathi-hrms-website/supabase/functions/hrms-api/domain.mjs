@@ -181,6 +181,10 @@ const exported={AttendancePolicy:P};
           const magic={jpg:'/9j/',jpeg:'/9j/',png:'iVBORw0KGgo',pdf:'JVBER',doc:'0M8R4KGx',docx:'UEsDB'};
           const allowed=type==='image'?['jpg','jpeg','png']:key==='resumeUpload'?['pdf','doc','docx']:['jpg','jpeg','png','pdf'];
           requireValue(allowed.includes(ext)&&base64.startsWith(magic[ext]),'Check the format of '+label+'.');
+          if(ext==='jpg'||ext==='jpeg'||ext==='png'){
+            const size=base64.length/4*3-(base64.endsWith('==')?2:base64.endsWith('=')?1:0);
+            requireValue(size<=200*1024,label+' must be 200 KB or less.');
+          }
           bytes+=base64.length;
           requireValue(bytes<=11200000,'Attachments must total 8 MB or less.');
           p[key]={name,base64};continue;
