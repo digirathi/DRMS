@@ -78,7 +78,8 @@ test('Excel template round trips one or multiple profiles with real Excel dates 
   add({...profile,dateOfBirth:new Date('1996-04-02T00:00:00Z')});
   const parse=async()=>read(Excel,await book.xlsx.writeBuffer(),'HR Admin');
   assert.deepEqual(await parse(),[{n:2,profile:D.onboarding(profile)}]);
-  const row=add({...profile,email:'second@example.test'});
+  const row=add({...profile,email:'second@example.test',role:'Team Lead'});
+  assert.equal((await parse())[1].profile.role,'TEAM_LEAD');
   assert.equal((await parse()).length,2);
   row.getCell(columns.findIndex(([key])=>key==='email')+1).value=profile.email.toUpperCase();
   await assert.rejects(parse(),/Row 3.*Duplicate/);

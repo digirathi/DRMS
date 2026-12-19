@@ -44,7 +44,8 @@ function createSupabaseProxy({env=process.env,mailer,fetcher=fetch}={}){
      const result=await internal('/api/internal/email/claim');
      if(result.status!==200)throw Error('Email queue could not be read.');
      let acknowledged=true;
-     for(const message of JSON.parse(result.body).messages){
+     const batch=JSON.parse(result.body).messages;
+     for(const message of batch){
       if(stopped)break;
       let accepted=true,code=null;
       try{
@@ -55,6 +56,7 @@ function createSupabaseProxy({env=process.env,mailer,fetcher=fetch}={}){
       const completion=await internal('/api/internal/email/complete',{id:message.id,lease:message.lease,accepted,code});
       acknowledged=acknowledged&&completion.status===200;
      }
+     if(acknowledged&&batch.length===5)pumpRequested=true;
      lastWorkerError=acknowledged?null:'DELIVERY_WORKER_UNAVAILABLE';
     }catch{lastWorkerError='DELIVERY_WORKER_UNAVAILABLE';}
    }while(pumpRequested&&!stopped);

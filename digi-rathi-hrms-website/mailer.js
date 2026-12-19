@@ -115,6 +115,11 @@ function notificationMessage({kind, name, email, websiteUrl, path: notificationP
     title = 'Your salary slip is ready';
     intro = 'Your finalized salary slip is available. Sign in to view or print it.';
     action.label = 'View salary slip';
+  } else if (kind === 'CLOCK_IN_REMINDER') {
+    title = data.title;
+    intro = data.message;
+    details = [['Shift date',data.day.split('-').reverse().join('/')]];
+    action.label = 'Open clock-in card';
   } else if (kind === 'ATTENDANCE_REMINDER') {
     title = 'Review your attendance before payroll is finalized';
     intro = 'Please check your attendance, missing punches and leave records. Submit any corrections before your salary slip is finalized.';

@@ -49,5 +49,18 @@
     if(settings.requireGps){fail(position&&['latitude','longitude','accuracy','timestamp'].every(k=>Number.isFinite(position[k])),'A fresh GPS position is required for WFO.');fail(position.latitude>=-90&&position.latitude<=90&&position.longitude>=-180&&position.longitude<=180,'GPS coordinates are invalid.');fail(position.accuracy>=0&&position.accuracy<=settings.maxAccuracyMeters,'GPS accuracy is too low. Retry outdoors or near a window.');fail(now-position.timestamp<=120000&&position.timestamp-now<=30000,'Your location expired. Retry clock-in.');fail(distance(settings.lat,settings.lng,position.latitude,position.longitude)+position.accuracy<=settings.radiusMeters,'Your location cannot be confirmed inside the office boundary. Move closer to the office and retry.');}
     return settings.requireGps?(settings.requireIp?'IP_AND_GPS_VERIFIED':'GPS_VERIFIED'):'IP_VERIFIED';
   }
-  const api={defaults,policy,time,shiftStart,dayStatus,monthly,office,distance,verifyOffice,companyDate};if(typeof module==='object')module.exports=api;else root.AttendancePolicy=api;
+  // Match the shift date, even when the reminder falls across midnight in India.
+  function clockSlot(shift,now=Date.now()){
+    const minutes=shiftStart(shift);
+    if(minutes===null)return null;
+    for(const offset of [-20,30,60]){
+      const day=companyDate(now-offset*60000);
+      const start=Date.parse(day+'T00:00:00+05:30')+minutes*60000;
+      const due=start+offset*60000;
+      // A short delivery window tolerates slow workers without replaying old alerts.
+      if(now>=due&&now<due+10*60000)return {day,start,due,offset};
+    }
+    return null;
+  }
+  const api={defaults,policy,time,shiftStart,clockSlot,dayStatus,monthly,office,distance,verifyOffice,companyDate};if(typeof module==='object')module.exports=api;else root.AttendancePolicy=api;
 })(typeof window==='undefined'?this:window);

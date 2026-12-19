@@ -29,7 +29,7 @@ export function createExtensions({db,now,check,tx,audit,person,nativeAuth}){
   }
   const holiday=route.match(/^\/api\/v1\/settings\/holidays(?:\/([^/]+))?$/);
   if(holiday&&(!holiday[1]&&method==='POST'||holiday[1]&&['PUT','DELETE'].includes(method))){
-    sa(a);
+    check(['HR_ADMIN','SUPER_ADMIN'].includes(a.role),'Only administrators can manage holidays.',403);
     const v=await body(),reason=D.reason(v.reason),id=holiday[1]||crypto.randomUUID();
     await tx(async()=>{
       const old=await get('SELECT * FROM holidays WHERE id=?',id);
@@ -117,6 +117,8 @@ export function createExtensions({db,now,check,tx,audit,person,nativeAuth}){
       check(actor?.active&&D.canAdminister(actor.role,actor.id,old),'You cannot edit this employee profile.',403);
       check(old.version===Number(v.version),'Employee details changed. Refresh before saving.',409);
       const profile=D.employeeProfile(v,old);
+      const lead=v.role===undefined?old.team_lead:v.role==='TEAM_LEAD'?1:0;
+      if(profile.role==='TEAM_LEAD')profile.role='EMPLOYEE';
       check(old.role==='SUPER_ADMIN'?profile.role===old.role:['HR_ADMIN','EMPLOYEE'].includes(profile.role),'Use account access to change Super Admin privileges.');
       const emailChanged=profile.email!==old.email;
       check(actor.role==='SUPER_ADMIN'||profile.role===old.role&&!emailChanged,'Only Super Admin can change access roles or official email.',403);
@@ -131,11 +133,11 @@ export function createExtensions({db,now,check,tx,audit,person,nativeAuth}){
         await run('UPDATE accounts SET credential_version=credential_version+1 WHERE employee_id=?',id);
         await run('DELETE FROM sessions WHERE employee_id=?',id);
       }
-      await run('UPDATE employees SET name=?,designation=?,department=?,phone=?,monthly_gross=?,role=?,shift=?,email=?,auth_login_email=?,probation_until=?,notice_start=?,notice_end=?,version=version+1 WHERE id=?',
-        profile.name,profile.designation,profile.department,profile.phone,profile.gross,profile.role,profile.shift,profile.email,
+      await run('UPDATE employees SET name=?,designation=?,department=?,phone=?,monthly_gross=?,role=?,team_lead=?,shift=?,email=?,auth_login_email=?,probation_until=?,notice_start=?,notice_end=?,version=version+1 WHERE id=?',
+        profile.name,profile.designation,profile.department,profile.phone,profile.gross,profile.role,lead,profile.shift,profile.email,
         old.auth_login_email||(emailChanged&&old.auth_user_id?old.email:null),profile.probationUntil,profile.noticeStart,profile.noticeEnd,id);
       if(old.role==='HR_ADMIN'&&profile.role!=='HR_ADMIN')await run('UPDATE employees SET independent_reviewer_id=NULL,version=version+1 WHERE independent_reviewer_id=?',id);
-      await audit(a.id,'EMPLOYEE_UPDATED',id,{name:profile.name,department:profile.department,role:profile.role,shift:profile.shift,emailChanged,reason});
+      await audit(a.id,'EMPLOYEE_UPDATED',id,{name:profile.name,department:profile.department,role:lead?'TEAM_LEAD':profile.role,shift:profile.shift,emailChanged,reason});
     });
     reply(200,{success:true});
     return true;

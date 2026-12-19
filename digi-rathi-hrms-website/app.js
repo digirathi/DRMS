@@ -294,7 +294,7 @@ function currentUser() {
 
 
 function canAccess(view) {
-  if (view === "data") return Boolean(appState.backendUser && !appState.isMockBypass && appState.role === "Super Admin");
+  if (view === "data") return Boolean(appState.backendUser && !appState.isMockBypass && ["Super Admin","HR Admin"].includes(appState.role));
   if (["documents","performance"].includes(view)) return false;
   if (["directory","settings","holidays"].includes(view)) return Boolean(appState.backendUser);
   if (view==='payroll' && HRDomain.accessRole(appState.role)==='Employee') return Boolean(appState.backendUser);
@@ -1682,7 +1682,7 @@ function updateProfile() {
 
   $(".sidebar-profile strong").textContent = user.name;
 
-  $("#profileRole").textContent = appState.role;
+  $("#profileRole").textContent = appState.role==="Employee" && appState.currentEmployee?.role==="Team Lead" ? "Team Lead" : appState.role;
 
 }
 

@@ -6,7 +6,8 @@
     .filter(([, ,type])=>!['file','image'].includes(type));
   const headers=columns.map(([,label,,optional])=>label+(optional?'':' *'));
 
-  async function template(Excel){
+  const accessLabels={EMPLOYEE:'Employee',TEAM_LEAD:'Team Lead',HR_ADMIN:'HR'};
+  async function template(Excel,actor='Super Admin'){
     const book=new Excel.Workbook();
     const sheet=book.addWorksheet('Employees',{views:[{state:'frozen',xSplit:1,ySplit:1}]});
     const guide=book.addWorksheet('Instructions');
@@ -14,6 +15,7 @@
     guide.addRow(['Employees · one person per row','* Required. Keep the header row unchanged. Use values, not formulas.']);
     sheet.addRow(headers);
     columns.forEach(([key,label,type,optional],i)=>{
+      if(key==='role')type=type.filter(role=>D.canAssignAccess(actor,role)).map(role=>accessLabels[role]);
       const col=sheet.getColumn(i+1);
       col.width=Math.min(44,Math.max(22,label.length+6));
       col.numFmt=type==='date'?'dd/mm/yyyy':type==='number'?'0.00':'@';
@@ -60,6 +62,7 @@
           input[key]=value instanceof Date?value.toISOString().slice(0,10):String(value).trim();
         });
         if(!Object.keys(input).length)return;
+        if(input.role)input.role=input.role.toUpperCase()==='HR'?'HR_ADMIN':D.adminRole(input.role);
         const profile=D.onboarding(input);
         D.requireValue(D.canAssignAccess(role,profile.role),'You cannot assign this access level.');
         const email=profile.email.toLowerCase();
@@ -92,7 +95,7 @@
     const active=form=>form.isConnected&&modal.open&&appState.backendUser&&currentUser().id===actor;
     const post=(path,body)=>apiRequest('/api/v1/employees/'+path,{method:'POST',body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
     const refresh=async()=>{try{await reload();renderAll();}catch{showToast('Refresh the employee list to see the latest changes.');}};
-    const summary=row=>'Row '+row.n+' · '+e(row.profile.name)+' · '+e(row.profile.email)+' · '+e(row.profile.role);
+    const summary=row=>'Row '+row.n+' · '+e(row.profile.name)+' · '+e(row.profile.email)+' · '+e(accessLabels[row.profile.role]);
     function upload(){
       U.dialog('Onboard from Excel','Add one or more employees using the DRMS template.',
         '<button type="button" class="secondary-button" id="downloadEmployeeTemplate">Download Excel template</button>'+
@@ -108,7 +111,7 @@
         btn.disabled=true;
         try{
           const link=document.createElement('a');
-          link.href=URL.createObjectURL(new Blob([await template(await library())],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+          link.href=URL.createObjectURL(new Blob([await template(await library(),appState.role)],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
           link.download='DRMS-employees.xlsx';
           link.click();
           setTimeout(()=>URL.revokeObjectURL(link.href),30000);

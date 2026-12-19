@@ -1,14 +1,17 @@
+import {clockAlerts,kind as clockKind} from './clock-alerts.mjs';
 import crypto from 'node:crypto';
 import P from './attendance-policy.mjs';
 import D from './domain.mjs';
 import {seal,unseal} from './secrets.mjs';
-export function createNotifications({db,mailer,now,gatewayToken,check,tx,audit}){
+export function createNotifications({db,mailer,now,gatewayToken,check,tx,audit,decode}){
  const get=(s,...v)=>db.prepare(s).get(...v),all=(s,...v)=>db.prepare(s).all(...v),run=(s,...v)=>db.prepare(s).run(...v);
  const settings=async()=>JSON.parse((await get('SELECT payload FROM notification_settings WHERE id=1')).payload);
  async function queue(eventKey,kind,recipients,payload){for(const r of recipients)if(r?.id&&r.email&&r.active!==0)await run('INSERT INTO email_outbox(id,event_key,recipient_id,recipient_email,kind,payload,next_attempt,created_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(event_key,recipient_id) DO NOTHING',crypto.randomUUID(),eventKey,r.id,r.email,kind,JSON.stringify(payload),now(),now());}
+ const alerts=clockAlerts({db,now,queue,decode});
  async function welcome(employee,values){await queue('welcome:'+employee.id+':'+values.attempt,'WELCOME',[employee],{encrypted:seal(values,gatewayToken),attempt:values.attempt,expiresAt:values.expiresAt});}
  async function recovery(employee,values){await queue('recovery:'+values.tokenHash,'ACCOUNT_RECOVERY',[employee],{encrypted:seal(values,gatewayToken),tokenHash:values.tokenHash,expiresAt:values.expiresAt});}
  async function stale(row,employee,p){
+  if(row.kind===clockKind)return alerts.stale(row,p);
   if(row.kind==='WELCOME'){const state=await get('SELECT * FROM onboarding_mail WHERE employee_id=?',row.recipient_id),a=await get('SELECT must_change_password FROM accounts WHERE employee_id=?',row.recipient_id);return p.expiresAt<=now()||!a?.must_change_password||state?.attempt_id!==p.attempt;}
   if(row.kind==='ACCOUNT_RECOVERY')return p.expiresAt<=now()||!(await get('SELECT token_hash FROM password_resets WHERE token_hash=? AND used=0',p.tokenHash));
   if(row.kind==='ATTENDANCE_REMINDER'){const s=await settings();return !s.enabled||s.audience==='ADMINS'&&employee.role==='EMPLOYEE'||p.period!==P.companyDate(now()).slice(0,7)||!!await get("SELECT id FROM salary_slips WHERE employee_id=? AND year=? AND month=? AND status='FINALIZED'",employee.id,p.year,p.month);}
@@ -29,6 +32,6 @@ export function createNotifications({db,mailer,now,gatewayToken,check,tx,audit})
  async function list(actor){const rows=actor.role==='SUPER_ADMIN'?await all('SELECT * FROM email_outbox ORDER BY created_at DESC LIMIT 100'):await all('SELECT * FROM email_outbox WHERE recipient_id=? ORDER BY created_at DESC LIMIT 50',actor.id);return rows.map(r=>({id:r.id,kind:r.kind,email:r.recipient_email,status:r.status,attempts:r.attempts,createdAt:new Date(r.created_at).toISOString(),sentAt:r.sent_at?new Date(r.sent_at).toISOString():null,errorCode:r.error_code}));}
  async function retry(id){const row=await get('SELECT * FROM email_outbox WHERE id=?',id);check(row?.status==='FAILED','Only a failed email can be retried.');if(row.kind==='WELCOME'){const p=JSON.parse(row.payload);check(p.expiresAt>now(),'The temporary password expired. Resend the welcome email instead.');}await run("UPDATE email_outbox SET status='PENDING',attempts=0,next_attempt=?,error_code=NULL WHERE id=?",now(),id);}
  async function save(v){check(typeof v.enabled==='boolean'&&['ALL','ADMINS'].includes(v.audience)&&Number.isInteger(v.hour)&&v.hour>=0&&v.hour<=23&&Number.isInteger(v.minute)&&v.minute>=0&&v.minute<=59,'Choose a valid reminder time and audience.');const cfg={enabled:v.enabled,audience:v.audience,hour:v.hour,minute:v.minute,day:30,timezone:'Asia/Kolkata',february:'LAST_DAY'};await run('UPDATE notification_settings SET payload=? WHERE id=1',JSON.stringify(cfg));return cfg;}
- return {queue,welcome,recovery,settings,claim,complete,list,retry,save};
+ return {queue,alerts,welcome,recovery,settings,claim,complete,list,retry,save};
 }
 

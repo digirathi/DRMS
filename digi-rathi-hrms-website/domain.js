@@ -111,14 +111,14 @@
   function adminRole(value){return String(value||'').trim().toUpperCase().replaceAll(' ','_');}
   function accessRole(value){
     const roles=(Array.isArray(value)?value:[value]).map(adminRole);
-    return roles.includes('SUPER_ADMIN')?'Super Admin':roles.includes('HR_ADMIN')?'HR Admin':'Employee';
+    return roles.includes('SUPER_ADMIN')?'Super Admin':roles.includes('HR_ADMIN')?'HR Admin':roles.includes('TEAM_LEAD')?'Team Lead':'Employee';
   }
   const selfPermissions=['ATTENDANCE_READ_SELF','ATTENDANCE_CLOCK','LEAVE_APPLY','DOCUMENT_READ_SELF'];
-  function accessPermissions(role,permissions=[]){return [...new Set(permissions)].filter(p=>accessRole(role)!=='Employee'||selfPermissions.includes(p));}
+  function accessPermissions(role,permissions=[]){return [...new Set(permissions)].filter(p=>['Super Admin','HR Admin'].includes(accessRole(role))||selfPermissions.includes(p));}
   function canAssignAccess(actor,requested,target){
     const role=adminRole(actor),choice=adminRole(requested),existing=adminRole(target);
     if(existing==='SUPER_ADMIN')return role==='SUPER_ADMIN'&&choice==='SUPER_ADMIN';
-    return role==='SUPER_ADMIN'&&['HR_ADMIN','EMPLOYEE'].includes(choice)||role==='HR_ADMIN'&&choice==='EMPLOYEE'&&existing!=='HR_ADMIN';
+    return role==='SUPER_ADMIN'&&['HR_ADMIN','TEAM_LEAD','EMPLOYEE'].includes(choice)||role==='HR_ADMIN'&&['TEAM_LEAD','EMPLOYEE'].includes(choice)&&existing!=='HR_ADMIN';
   }
   function canAdminister(role,actorId,target){
     if(!target||!target.id||!actorId)return false;
@@ -152,7 +152,7 @@
       ['emergencyContactName','Contact name'],['emergencyRelationship','Relationship'],['emergencyMobile','Emergency mobile','tel'],['emergencyAlternateMobile','Alternate mobile','tel',true]]],
     ['Employment & access',[
       ['email','Official email','email'],['department','Department'],['designation','Designation'],['managerId','Reporting manager','manager',true],
-      ['role','Type of access',['EMPLOYEE','HR_ADMIN']],['employmentType','Employment type',['Full-time','Intern','Contract']],
+      ['role','Type of access',['EMPLOYEE','TEAM_LEAD','HR_ADMIN']],['employmentType','Employment type',['Full-time','Intern','Contract']],
       ['joiningDate','Joining date','date'],['probationUntil','Probation end date','date',true],['shift','Shift']]],
     ['Salary',[
       ['basicSalary','Basic salary','number'],['hra','HRA','number'],['specialAllowance','Special allowance','number'],

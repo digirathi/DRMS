@@ -1,3 +1,4 @@
+import {teamPlanning,calendarFields} from './team-planning.mjs';
 import {asyncMap,asyncFilter,asyncFind,asyncSome,asyncEvery,asyncEach} from './async-tools.mjs';
 import {Buffer} from 'node:buffer'; import crypto from 'node:crypto'; import net from 'node:net'; import P from './attendance-policy.mjs'; import D from './domain.mjs'; import {createNotifications} from './cloud-notifications.mjs'; import {createHR} from './hr-transactions.mjs'; import {createExtensions} from './extensions.mjs';
 const hash = s => crypto.createHash('sha256').update(s).digest('hex');
@@ -73,10 +74,10 @@ function createCloudBackend({
     department: r.department,
     designation: r.designation,
     phone:r.phone,
-    probationUntil:r.probation_until,
+    probationUntil:r.probation_until,probationReviewedUntil:r.probation_reviewed_until,
     noticeStart:r.notice_start,
     noticeEnd:r.notice_end,
-    role: D.accessRole(r.role),
+    role:D.accessRole(r.role==='EMPLOYEE'&&r.team_lead?'TEAM_LEAD':r.role),
     shift: r.shift,
     status: r.active ? 'Active' : 'Inactive',
     monthlyGross: r.monthly_gross,
@@ -91,7 +92,7 @@ function createCloudBackend({
     if (actor.role === 'EMPLOYEE' && actor.id !== r.id) delete p.monthlyGross;
     return p;
   };
-  const permissions = r => ['ATTENDANCE_READ_SELF', 'ATTENDANCE_CLOCK', 'LEAVE_APPLY', 'DOCUMENT_READ_SELF', ...(r === 'EMPLOYEE' ? [] : ['EMPLOYEE_READ', 'ATTENDANCE_READ_ALL', 'PAYROLL_READ', 'REPORT_EXPORT']), ...(r === 'SUPER_ADMIN' ? ['SETTINGS_UPDATE', 'EMPLOYEE_CREATE'] : [])];
+  const permissions = r => ['ATTENDANCE_READ_SELF', 'ATTENDANCE_CLOCK', 'LEAVE_APPLY', 'DOCUMENT_READ_SELF', ...(r === 'EMPLOYEE' ? [] : ['EMPLOYEE_READ', 'ATTENDANCE_READ_ALL', 'PAYROLL_READ', 'REPORT_EXPORT']), ...(r === 'SUPER_ADMIN' ? ['SETTINGS_UPDATE', 'EMPLOYEE_CREATE'] : r==='HR_ADMIN'?['EMPLOYEE_CREATE']:[])];
   const me = async r => {
     const pending = !!(await get('SELECT must_change_password FROM accounts WHERE employee_id=?', r.id))?.must_change_password;
     return {
@@ -132,6 +133,7 @@ function createCloudBackend({
     version: r.version
   } : null;
   const notifications = createNotifications({
+    decode:value=>nativeAuth.unseal(value),
     db,
     mailer,
     now,
@@ -209,7 +211,7 @@ function createCloudBackend({
         name: target.name,
         email: target.email,
         employeeId: target.id,
-        role: D.accessRole(target.role),
+        role: D.accessRole(target.team_lead&&target.role==='EMPLOYEE'?'TEAM_LEAD':target.role),
         temporaryPassword,
         expiresAt,
         attempt
@@ -286,7 +288,7 @@ function createCloudBackend({
       gross = Number(v.monthlyGross || 0);
     check(name.length >= 2 && name.length <= 100, 'Enter a name with 2–100 characters.');
     check(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 254, 'Enter a valid email.');
-    check(['HR_ADMIN', 'EMPLOYEE'].includes(role), 'Choose HR Admin or Employee access.');
+    check(['HR_ADMIN','TEAM_LEAD','EMPLOYEE'].includes(role), 'Choose HR, Team Lead or Employee access.');
     const times = shift.match(/\d{1,2}:\d{2}(?:\s*[AP]M)?/gi);
     check(times?.length === 2 && times.every(x => P.time(x) !== null) && P.time(times[0]) !== P.time(times[1]), 'Enter a valid shift, for example 09:00 AM - 06:00 PM.');
     check(Number.isFinite(gross) && gross >= 0 && gross <= 10000000, 'Enter a valid monthly gross salary.');
@@ -391,6 +393,7 @@ function createCloudBackend({
       }
       if (route === '/api/internal/email/claim' && method === 'POST') {
         await body(req);
+        await notifications.alerts.schedule();
         return reply(200, {
           messages: await notifications.claim()
         });
@@ -449,7 +452,7 @@ function createCloudBackend({
       }
       const s = await signedIn(req),
         a = s.actor;
-      if (route.startsWith('/api/admin/leave/') && a.role !== 'SUPER_ADMIN') return reply(403, {
+      if (route.startsWith('/api/admin/leave/') && a.role==='EMPLOYEE') return reply(403, {
         success: false,
         message: 'You do not have permission to access leave management.'
       });
@@ -524,6 +527,7 @@ function createCloudBackend({
         const latest = await get("SELECT * FROM policies WHERE kind='late' ORDER BY id DESC LIMIT 1");
         return reply(200, {
           provider: 'SUPABASE',
+          planning:await teamPlanning(a,date(),all,value=>nativeAuth.unseal(value)),
           extra: await extensions.bootstrap(a),
           hr: await hr.bootstrap(a),
           emailStatus: a.role === 'EMPLOYEE' ? {
@@ -557,6 +561,21 @@ function createCloudBackend({
           }))
         });
       }
+      const reviewReminder=route.match(/^\/api\/v1\/employees\/([^/]+)\/probation-review$/);
+      if(reviewReminder&&method==='POST'){
+        admin(a);
+        const v=await body(req),id=reviewReminder[1];
+        await tx(async ()=>{
+          const target=await get('SELECT * FROM employees WHERE id=? AND active=1',id);
+          mayManage(a,target);
+          check(a.id!==id,'Another administrator must review your probation.',403);
+          check(target.probation_until&&target.probation_until===v.until,'The probation date changed. Refresh and try again.',409);
+          const saved=await run('UPDATE employees SET probation_reviewed_until=? WHERE id=? AND probation_until=? AND (probation_reviewed_until IS NULL OR probation_reviewed_until<>?)',v.until,id,v.until,v.until);
+          check(saved.changes===1,'The reminder changed. Refresh your dashboard.',409);
+          await audit(a.id,'PROBATION_REVIEWED',id,{until:v.until});
+        });
+        return reply(200,{success:true});
+      }
       const onboardingView=route.match(/^\/api\/v1\/employees\/([^/]+)\/onboarding$/);
       if(onboardingView&&method==='GET'){
         admin(a);
@@ -569,13 +588,13 @@ function createCloudBackend({
       if(route==='/api/v1/employees/onboard'&&method==='POST'){
         admin(a);
         const v=await body(req),p=v.profile===undefined?null:D.onboarding(v.profile),x=values(p||v);
-        check(a.role==='SUPER_ADMIN'||x.role==='EMPLOYEE','Only Super Admin can assign HR Admin access.',403);
+        check(D.canAssignAccess(a.role,x.role),'Only Super Admin can assign HR Admin access.',403);
         const id='EMP-'+crypto.randomUUID();
         await tx(async ()=>{
           check(!(await get('SELECT id FROM employees WHERE email=? OR auth_login_email=?',x.email,x.email)),'This email already has an employee account.',409);
           if(p?.managerId)check(await get('SELECT id FROM employees WHERE id=? AND active=1',p.managerId),'Choose an active reporting manager.');
-          await run('INSERT INTO employees(id,name,email,role,department,designation,shift,monthly_gross,phone,probation_until) VALUES(?,?,?,?,?,?,?,?,?,?)',
-            id,x.name,x.email,x.role,x.department,x.designation,x.shift,x.gross,p?.phone||'',p?.probationUntil||null);
+          await run('INSERT INTO employees(id,name,email,role,department,designation,shift,monthly_gross,phone,probation_until,team_lead) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+            id,x.name,x.email,x.role==='TEAM_LEAD'?'EMPLOYEE':x.role,x.department,x.designation,x.shift,x.gross,p?.phone||'',p?.probationUntil||null,x.role==='TEAM_LEAD'?1:0);
           if(p){
             for(const assetId of p.assetIds){
               const item=await get('SELECT * FROM assets WHERE id=?',assetId);
@@ -586,7 +605,7 @@ function createCloudBackend({
               check((await get('SELECT employee_id FROM assets WHERE id=?',assetId))?.employee_id===id,'Asset assignment changed.',409);
               await audit(a.id,'ASSET_ASSIGN',assetId,{employeeId:id});
             }
-            await run('INSERT INTO employee_onboarding(employee_id,record) VALUES(?,?)',id,nativeAuth.seal(p));
+            await run('INSERT INTO employee_onboarding(employee_id,record,calendar_fields) VALUES(?,?,?)',id,nativeAuth.seal(p),nativeAuth.seal(calendarFields(p)));
           }
           await audit(a.id,'EMPLOYEE_CREATED',id,{name:x.name,role:x.role});
         });
@@ -661,6 +680,10 @@ function createCloudBackend({
           });
         });
         return reply(200, await office());
+      }
+      if(route==='/api/v1/attendance/clock-in-alert'&&method==='POST'){
+        await body(req);
+        return reply(200,{alert:a.role==='SUPER_ADMIN'?null:await notifications.alerts.schedule(a.id)});
       }
       if (route === '/api/v1/attendance/today' && method === 'GET') return reply(200, record(await get('SELECT * FROM attendance WHERE employee_id=? AND check_out IS NULL ORDER BY date DESC LIMIT 1', a.id)) || record(await get('SELECT * FROM attendance WHERE employee_id=? AND date=?', a.id, date())) || {
         checkInAt: null,

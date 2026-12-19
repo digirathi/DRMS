@@ -18,7 +18,8 @@ function createHR({db,now,check,tx,audit,notifications,policyAt,weekend,record,h
  for(const [name,definition] of [['adjustments','REAL NOT NULL DEFAULT 0'],['carry_days','REAL NOT NULL DEFAULT 0'],['carry_expires','TEXT']])if(!columns.includes(name))db.exec('ALTER TABLE leave_balances ADD COLUMN '+name+' '+definition);
  const log=(a,action,id,v)=>{run('INSERT INTO LeaveAuditLog(actor,action,target,detail,at) VALUES(?,?,?,?,?)',a.id,action,id,JSON.stringify(v),new Date(now()).toISOString());audit(a.id,action,id,v);};
  const person=id=>get('SELECT * FROM employees WHERE id=?',id);
- const sa=a=>check(a.role==='SUPER_ADMIN','Only Super Admin can manage leave policies or finalize salary slips.',403);
+ const operations=a=>check(['SUPER_ADMIN','HR_ADMIN'].includes(a.role),'Administrator access required.',403);
+  const sa=a=>check(a.role==='SUPER_ADMIN','Only Super Admin can manage leave policies or finalize salary slips.',403);
  function manage(a,id){const actor=person(a.id);check(actor?.active&&D.canReview(actor.role,actor.id,person(id)),'An independent eligible administrator must review this leave.',403);}
  const types=()=>all('SELECT * FROM leave_types').map(r=>({...JSON.parse(r.payload),id:r.id,version:r.version}));
  // A zero-quota paid policy is not an entitlement. Super Admin explicitly assigns annual quotas.
@@ -41,7 +42,7 @@ function createHR({db,now,check,tx,audit,notifications,policyAt,weekend,record,h
  const fullLeave=(id,day)=>!!get('SELECT request_id FROM leave_absence WHERE employee_id=? AND date=?',id,day);
  function canViewSlip(a,row){
     if(a.role==='SUPER_ADMIN')return true;
-    if(row.status==='DRAFT')return D.canReviewOwner(a.role,a.id,person(row.employee_id));
+    if(row.status==='DRAFT')return D.canReview(a.role,a.id,person(row.employee_id));
     return row.employee_id===a.id||a.role==='HR_ADMIN'&&D.canAdminister(a.role,a.id,person(row.employee_id));
   }
  function bootstrap(a){const visible=r=>a.role!=='EMPLOYEE'||r.employee_id===a.id;return {leaveTypes:types(),requests:requests().filter(visible),balances:all('SELECT * FROM leave_balances').filter(visible).map(b=>balance(b.employee_id,b.type_id,b.year)),absences:all('SELECT * FROM leave_absence').filter(visible),slips:all('SELECT id,employee_id,year,month,status,version,finalized_at,snapshot FROM salary_slips ORDER BY year DESC,month DESC').filter(r=>canViewSlip(a,r)).map(({snapshot,...r})=>{if(r.status!=='DRAFT')return r;const s=JSON.parse(snapshot);return {...r,employeeName:s.employeeName,net:s.net,reviewed:s.attendanceReviewed&&s.reviewedStatutory&&s.unresolved===0};}),notificationSettings:notifications.settings(),emails:notifications.list(a)};}
@@ -78,7 +79,7 @@ function createHR({db,now,check,tx,audit,notifications,policyAt,weekend,record,h
     const reason=D.reason(v.reason),subjectId=manual?v.employeeId:actor.id;
     return tx(()=>{
       const subject=person(subjectId),reviewer=manual?person(actor.id):null;
-      if(manual)check(reviewer?.active&&reviewer.role==='SUPER_ADMIN'&&D.canReview(reviewer.role,reviewer.id,subject),'An independent Super Admin must record this absence.',403);
+      if(manual)check(reviewer?.active&&D.canAdminister(reviewer.role,reviewer.id,subject)&&D.canReview(reviewer.role,reviewer.id,subject),'An independent administrator must record this absence.',403);
       check(subject?.active,'Choose an active employee.',409);
       const p=(types()).find(t=>t.id===v.typeId&&t.active);
       check(p,'Choose an active leave policy.');
@@ -157,6 +158,7 @@ function createHR({db,now,check,tx,audit,notifications,policyAt,weekend,record,h
     return {year,month};
   }
   function saveDraft(a,v,year,month,skipExisting=false){
+    check(D.canAdminister(a.role,a.id,person(v.employeeId)),'You cannot prepare this salary slip.',403);
     const existing=get('SELECT * FROM salary_slips WHERE employee_id=? AND year=? AND month=?',v.employeeId,year,month);
     if(existing&&skipExisting)return null;
     check(existing?.status!=='FINALIZED','This salary slip is already finalized.',409);
@@ -172,7 +174,7 @@ function createHR({db,now,check,tx,audit,notifications,policyAt,weekend,record,h
     check(actor?.active,'Only an active eligible administrator can finalize salary slips.',403);
     const row=get('SELECT * FROM salary_slips WHERE id=?',id);
     check(row,'Salary slip not found.',404);
-    check(row.employee_id!==a.id&&(actor.role==='SUPER_ADMIN'||D.canReviewOwner(actor.role,actor.id,person(row.employee_id))),'An independent eligible administrator must finalize this salary slip.',403);
+    check(row.employee_id!==a.id&&(actor.role==='SUPER_ADMIN'||D.canReview(actor.role,actor.id,person(row.employee_id))),'An independent eligible administrator must finalize this salary slip.',403);
     check(row.status==='DRAFT'&&row.version===Number(version),'This salary slip changed or was already finalized.',409);
     check(!cycle||row.year===cycle.year&&row.month===cycle.month,'The selected draft belongs to another payroll cycle.',409);
     const snapshot=JSON.parse(row.snapshot),fresh=calculation(row.employee_id,row.year,row.month,snapshot);
@@ -197,7 +199,7 @@ function createHR({db,now,check,tx,audit,notifications,policyAt,weekend,record,h
       return true;
     }
     if(route==='/api/admin/leave/audit'&&method==='GET'){
-      sa(a);
+      operations(a);
       const before=Number(url.searchParams.get('before')||0);
       check(Number.isSafeInteger(before)&&before>=0,'Choose a valid audit page.');
       const rows=before?all('SELECT * FROM LeaveAuditLog WHERE id<? ORDER BY id DESC LIMIT 51',before)
@@ -206,14 +208,14 @@ function createHR({db,now,check,tx,audit,notifications,policyAt,weekend,record,h
       return true;
     }
     if(route==='/api/admin/leave/balance-movement'&&method==='POST'){
-      sa(a);
+      operations(a);
       const v=await body(),year=Number(v.year),days=Number(v.days),reason=D.reason(v.reason);
       check(['CREDIT','DEBIT','ENCASH','CARRY_FORWARD'].includes(v.action),'Choose a balance action.');
       check(Number.isInteger(year)&&year>=2020&&year<=2100,'Choose a valid balance year.');
       check(Number.isFinite(days)&&days>0&&days<=366&&Math.abs(Math.round(days*100)-days*100)<1e-8,'Enter a positive number of days (up to two decimals).');
       const result=tx(()=>{
         const subject=person(v.employeeId),actor=person(a.id);
-        check(actor?.active&&actor.role==='SUPER_ADMIN','Only Super Admin can adjust leave balances.',403);
+        check(actor?.active&&D.canAdminister(actor.role,actor.id,subject),'You cannot adjust this leave balance.',403);
         check(subject,'Choose an employee.');
         check(D.canReview(actor.role,actor.id,subject),'An independent Super Admin must adjust this employee’s own balance.',403);
         const p=(types()).find(x=>x.id===v.typeId&&x.isPaid),b=balance(subject.id,v.typeId,year);
@@ -249,9 +251,9 @@ function createHR({db,now,check,tx,audit,notifications,policyAt,weekend,record,h
       reply(200,result);
       return true;
     }
-  if(route==='/api/admin/leave/policies'&&method==='PUT'){sa(a);const v=await body(),p=validatePolicy(v),note=D.reason(v.reason),id=String(v.id||crypto.randomUUID());tx(()=>{const old=get('SELECT * FROM leave_types WHERE id=?',id);check((old?.version||0)===Number(v.version),'This policy changed. Refresh before saving.',409);check(!types().some(t=>t.id!==id&&t.code===p.code),'This leave code already exists.');run('INSERT INTO leave_types(id,payload) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,version=leave_types.version+1',id,JSON.stringify(p));log(a,old?JSON.parse(old.payload).active&&!p.active?'LEAVE_TYPE_ARCHIVED':'LEAVE_POLICY_CHANGED':'LEAVE_TYPE_CREATED',id,{policy:p,note});});reply(200,{success:true});return true;}
+  if(route==='/api/admin/leave/policies'&&method==='PUT'){operations(a);const v=await body(),p=validatePolicy(v),note=D.reason(v.reason),id=String(v.id||crypto.randomUUID());tx(()=>{const old=get('SELECT * FROM leave_types WHERE id=?',id);check((old?.version||0)===Number(v.version),'This policy changed. Refresh before saving.',409);check(!types().some(t=>t.id!==id&&t.code===p.code),'This leave code already exists.');run('INSERT INTO leave_types(id,payload) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,version=leave_types.version+1',id,JSON.stringify(p));log(a,old?JSON.parse(old.payload).active&&!p.active?'LEAVE_TYPE_ARCHIVED':'LEAVE_POLICY_CHANGED':'LEAVE_TYPE_CREATED',id,{policy:p,note});});reply(200,{success:true});return true;}
   if((route==='/api/admin/leave/assign'||route==='/api/admin/leave/assign/preview')&&method==='POST'){
-    sa(a);
+    operations(a);
     const v=await body(),preview=route.endsWith('/preview'),year=Number(v.year),current=Number(today().slice(0,4));
     const note=D.reason(v.reason);
     check(year===current||year===current+1,'Choose the current or next calendar year.');
@@ -264,6 +266,7 @@ function createHR({db,now,check,tx,audit,notifications,policyAt,weekend,record,h
       for(const id of ids){
         const employee=person(id);
         check(employee?.active,'Selected employee is inactive or missing.');
+        check(D.canAdminister(a.role,a.id,employee),'You cannot assign this balance.',403);
         const record=get('SELECT record FROM employee_onboarding WHERE employee_id=?',id);
         const joined=D.isoDate(record?JSON.parse(record.record).joiningDate:v.joiningDates?.[id]);
         if(!joined&&preview&&!record){rows.push({id,missing:true});continue;}
@@ -284,7 +287,7 @@ function createHR({db,now,check,tx,audit,notifications,policyAt,weekend,record,h
     return true;
   }
     if(route==='/api/v1/salary-slips/bulk'&&method==='POST'){
-      sa(a);
+      operations(a);
       const v=await body(),cycle=payrollCycle(v);
       check(['PREPARE','FINALIZE'].includes(v.action),'Choose a payroll run action.');
       const selection=v.action==='PREPARE'?v.employeeIds:Array.isArray(v.slips)?v.slips.map(s=>s?.id):null;
@@ -292,7 +295,7 @@ function createHR({db,now,check,tx,audit,notifications,policyAt,weekend,record,h
       check(new Set(selection).size===selection.length,'Remove duplicate selections.');
       const total=tx(()=>{
         const actor=person(a.id);
-        check(actor?.active&&actor.role==='SUPER_ADMIN','Only Super Admin can run payroll.',403);
+        check(actor?.active&&['SUPER_ADMIN','HR_ADMIN'].includes(actor.role),'Administrator access required for payroll.',403);
         if(v.action==='FINALIZE'){
           for(const entry of v.slips)finalizeSlip(a,entry.id,entry.version,cycle);
           return v.slips.length;
@@ -308,7 +311,7 @@ function createHR({db,now,check,tx,audit,notifications,policyAt,weekend,record,h
       return true;
     }
     if(route==='/api/v1/salary-slips/draft'&&method==='POST'){
-      sa(a);
+      operations(a);
       const v=await body(),{year,month}=payrollCycle(v);
       const id=tx(()=>saveDraft(a,v,year,month));
       reply(201,slip(get('SELECT * FROM salary_slips WHERE id=?',id)));

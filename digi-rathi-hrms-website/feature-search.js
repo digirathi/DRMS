@@ -56,7 +56,7 @@
       // Settings and payroll extensions mount only on entry.
       const cloud = window.LocalHRMS?.data?.provider==='SUPABASE';
       if (view==='settings' && type==='sb') {
-        if (appState.role!=='Super Admin' && !(cloud && key==='profile-image')) continue;
+        if (appState.role!=='Super Admin' && !(cloud && (key==='profile-image'||key==='holiday'&&appState.role==='HR Admin'))) continue;
         if (!cloud && key==='holiday') continue;
       } else if (view==='payroll' && type==='sb') {
         if (!cloud || (key!=='bank-new' && appState.role!=='Super Admin')) continue;

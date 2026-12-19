@@ -20,8 +20,9 @@
     }
     appState.attendanceHistory=data.records;appState.attendanceLatePolicy=data.policy;appState.officeSettings=data.office;appState.weekendSchedules=data.weekendSchedules;
     // Never carry sample leave, notifications or company values into a real session.
-    leaveStore.requests=data.hr?.requests||[];leaveStore.leaveTypes=data.hr?.leaveTypes||[];leaveStore.holidays=data.extra?.holidays||data.holidays||[];leaveStore.balances=data.hr?.balances||[];notifications.splice(0,notifications.length);appState.companySettings=null;appState.departments=[];
+    leaveStore.requests=data.hr?.requests||[];leaveStore.leaveTypes=data.hr?.leaveTypes||[];leaveStore.holidays=data.extra?.holidays||data.holidays||[];leaveStore.balances=data.hr?.balances||[];notifications.splice(0,notifications.length,...notifications.filter(n=>n.clockEmployee===id&&n.roles.includes(appState.role))); appState.companySettings=null;appState.departments=[];
     shiftRecord=await apiRequest('/api/v1/attendance/today');applyAttendanceState(shiftRecord);preview=null;
+    void checkClockAlert();
   }
   async function run(fn){if(busy)return;busy=true;try{await fn();}catch(err){showToast(err.message,'danger');const box=document.getElementById('lbStatus');if(box)box.textContent=err.message;}finally{busy=false;if(live())renderAll();}}
   function breakTime(){
@@ -141,7 +142,7 @@
   }
   document.addEventListener('click',event=>{
     const action=event.target.closest('[data-admin-action]')?.dataset.adminAction;
-    if(!action||!live()||appState.role!=='Super Admin'||busy)return;
+    if(!action||!live()||!admin()||busy)return;
     const destinations={corrections:'attendance',bank:'payroll'};
     const view=destinations[action]||action;
     if(!canAccess(view))return;
@@ -158,38 +159,148 @@
     const awaitingCorrections=data.corrections.filter(r=>r.status==='PENDING_REVIEW'&&eligible(r.employee_id)).length;
     const pendingBank=data.extra?.bankRequests?.filter(r=>r.status==='PENDING'&&eligible(r.employee_id)).length||0;
     const drafts=data.hr.slips.filter(r=>r.status==='DRAFT').length;
-    if(appState.role==='Super Admin')return companyOverview({awaitingLeave,awaitingCorrections,pendingBank,drafts});
-    const metrics=[['Active employee accounts',employees.filter(p=>p.status==='Active').length],['Leave decisions',awaitingLeave],['Attendance corrections',awaitingCorrections]];
-    if(data.extra)metrics.push(['Bank changes to review',pendingBank]);
-    return `<section class="ap-card"><header class="lb-title"><div><h3>Administration overview</h3><p>Open the queue to review company records.</p></div></header>
-      ${U.metrics(metrics)}<div class="module-actions">${button('Review leave','open-leave',false,'','calendar-days')}${button('Review attendance','attendance',false,'','clipboard-check')}
-      ${button('Open payroll','open-payroll',false,'','banknote')}</div></section>`;
+    return companyOverview({awaitingLeave,awaitingCorrections,pendingBank,drafts});
   }
+  let planDay='',planDept='',dayOnly=false;
+  const leaveStatus={PENDING_APPROVAL:'Requested',APPROVED:'Approved',CANCELLATION_REQUESTED:'Approved · cancellation requested'};
+  function attendanceAlerts(){
+    const staff=new Map(employees.map(p=>[p.id,p]));
+    const alerts=[];
+    for(const r of data.records){
+      const p=staff.get(r.employeeId);
+      if(p?.status!=='Active'||(!admin()&&p.id!==me().id)||!r.checkInAt||r.checkOutAt||r.clockOut)continue;
+      const shift=E.shift(r.date,r.shift||p.shift);
+      const started=E.timestamp(r.checkInAt);
+      if(started===null||Date.now()<=(shift?.end??started+86400000))continue;
+      const pending=data.corrections.some(c=>c.employee_id===p.id&&c.date===r.date&&c.status==='PENDING_REVIEW');
+      const own=p.id===me().id;
+      alerts.push(`<li><span><strong>${own?'Your shift':e(p.name)}</strong> · ${D.date(r.date)} · In ${E.companyTime(started)}</span>
+        ${pending?'<span>Correction pending</span>':own&&Date.now()-started>86400000?button('Request correction','missing-correction',false,r.id):own?'<span>Clock out when finished</span>':'<span>Shift still open</span>'}</li>`);
+    }
+    if(!alerts.length)return '';
+    return `<section class="ap-card dp-alert"><header class="lb-title"><h3>Missing clock-outs · ${alerts.length}</h3>
+      ${button('View attendance','attendance')}</header><ul class="dp-list">${alerts.join('')}</ul></section>`;
+  }
+  function planningCard(){
+    const plan=data.planning,today=E.companyDate();
+    if(!plan||(!admin()&&person()?.role!=='Team Lead'))return '';
+    if(!planDay||planDay<today)planDay=today;
+    if(!admin()||!plan.departments.some(g=>g.department===planDept))planDept='';
+    const scope=row=>!planDept||row.department===planDept;
+    const groups=plan.departments.filter(scope);
+    const rows=plan.leave.filter(scope),byDay=new Map();
+    for(const row of rows)for(const date of row.dates){
+      if(!byDay.has(date))byDay.set(date,[]);
+      byDay.get(date).push(row);
+    }
+    const month=planDay.slice(0,7),first=month+'-01',start=new Date(first+'T00:00:00Z');
+    const days=new Date(Date.UTC(start.getUTCFullYear(),start.getUTCMonth()+1,0)).getUTCDate();
+    const selected=byDay.get(planDay)||[],approved=selected.filter(r=>r.status!=='PENDING_APPROVAL');
+    const holiday=leaveStore.holidays.find(h=>h.isActive!==false&&D.isoDate(h.date)===planDay);
+    const off=holiday||D.weekOff(planDay,data.weekendSchedules);
+    const calendar=Array.from({length:days},(_,i)=>{
+      const day=E.addDays(first,i),list=byDay.get(day)||[];
+      const pending=list.filter(r=>r.status==='PENDING_APPROVAL').length,accepted=list.length-pending;
+      return `<button type="button" data-plan-day="${day}" aria-pressed="${day===planDay}" aria-label="${D.date(day)}, ${accepted} approved, ${pending} requested"
+        ${day<today?'disabled':''} ${i?'':'style="grid-column-start:'+((start.getUTCDay()+6)%7+1)+'"'}>${i+1}
+        <span>${accepted?'<i class="dp-approved"></i>':''}${pending?'<i class="dp-requested"></i>':''}</span></button>`;
+    }).join('');
+    const counts=groups.map(g=>{
+      const total=g.count+g.starts.filter(d=>d<=planDay).length;
+      const away=approved.filter(r=>r.department===g.department);
+      const available=half=>off?0:Math.max(0,total-away.filter(r=>r.day_type==='FULL'||r.day_type===half).length);
+      return `<li><span>${e(g.department)}</span><strong>${available('FIRST_HALF')} / ${total}</strong><strong>${available('SECOND_HALF')} / ${total}</strong></li>`;
+    }).join('');
+    const list=dayOnly?selected:rows;
+    const events=plan.events.filter(scope);
+    const reviews=admin()?employees.filter(p=>p.status==='Active'&&scope(p)&&p.probationUntil&&p.probationReviewedUntil!==p.probationUntil&&p.probationUntil<=E.addDays(today,29))
+      .sort((a,b)=>a.probationUntil.localeCompare(b.probationUntil)):[];
+    return `<section class="ap-card dp-planning">
+      <header class="lb-title"><div><h3>Department availability</h3><p>Planned coverage after approved leave · India time</p></div>
+      ${admin()?'<label>Department <select id="dpDepartment"><option value="">All departments</option>'+plan.departments.map(g=>'<option '+(g.department===planDept?'selected':'')+' value="'+e(g.department)+'">'+e(g.department)+'</option>').join('')+'</select></label>':e(person().department)}</header>
+      <div class="dp-columns"><div>
+        <div class="dp-month"><input type="month" aria-label="Leave calendar month" id="dpMonth" min="${today.slice(0,7)}" value="${month}">
+        <button type="button" class="secondary-button" data-plan-day="${today}">Today</button></div>
+        <div class="dp-grid" aria-label="Department leave calendar">${['Mo','Tu','We','Th','Fr','Sa','Su'].map(d=>'<small>'+d+'</small>').join('')}${calendar}</div>
+        <p class="dp-key"><i class="dp-approved"></i> Approved <i class="dp-requested"></i> Requested</p>
+      </div><div><h4>Available on ${D.date(planDay)}</h4>
+        <p>${off?e(holiday?.name||'Weekly day off'):selected.length-approved.length+' requested · '+approved.length+' approved'}</p>
+        <ul class="dp-list dp-counts"><li><span>Department</span><span>First half</span><span>Second half</span></li>${counts}</ul>
+        <p>Counts show available staff out of active staff. Pending requests do not reduce coverage.</p>
+      </div></div>
+      <header class="lb-title"><h3>${dayOnly?'Leave on '+D.date(planDay):'Upcoming department leave'}</h3>
+        ${dayOnly?'<button type="button" class="secondary-button" data-plan-all>All upcoming</button>':''}</header>
+      ${list.length?table(['Employee','Dates','Status'],list.map(r=>[
+        e(r.name)+(admin()?'<small> · '+e(r.department)+'</small>':''),
+        D.date(r.start_date)+(r.end_date===r.start_date?'':' – '+D.date(r.end_date))+
+        (r.day_type==='FIRST_HALF'?' · First half':r.day_type==='SECOND_HALF'?' · Second half':''),
+        e(leaveStatus[r.status])])):'<p>No requests or approved leave for this selection.</p>'}
+      <div class="dp-columns"><div><h3>Birthdays &amp; work anniversaries</h3><p>Next 30 days</p>
+        ${events.length?'<ul class="dp-list">'+events.map(r=>'<li><span>'+e(r.name)+' · '+r.kind+'</span><strong>'+D.date(r.day)+'</strong></li>').join('')+'</ul>':'<p>No upcoming events recorded.</p>'}</div>
+      ${admin()?`<div><h3>Probation &amp; confirmation reviews</h3><p>Past end dates and the next 30 days</p>
+        ${reviews.length?'<ul class="dp-list">'+reviews.map(p=>'<li><span>'+e(p.name)+' · '+D.date(p.probationUntil)+'</span>'+(p.id!==me().id&&D.canAdminister(appState.role,me().id,p)?button('Review','review-probation',false,p.id):'<span>Independent review</span>')+'</li>').join('')+'</ul>':'<p>No reviews due.</p>'}</div>`:''}</div>
+    </section>`;
+  }
+  function reviewProbation(id){
+    const employee=employees.find(p=>p.id===id);
+    if(!employee||!admin()||id===me().id||!D.canAdminister(appState.role,me().id,employee))return;
+    U.dialog('Review probation',employee.name+' · '+employee.department,
+      U.details([['Probation ends',D.date(employee.probationUntil)]])+
+      '<p>Marking this review complete clears the reminder for this date. Employment status and the probation date stay unchanged.</p>'+
+      button('Edit employment dates','edit-employee',false,id),async()=>{
+        await apiRequest('/api/v1/employees/'+encodeURIComponent(id)+'/probation-review',{method:'POST',body:JSON.stringify({until:employee.probationUntil})});
+        await reload();U.finish('Probation review recorded.');renderAll();
+      },'Mark reviewed');
+  }
+  function refreshPlanning(focus){
+    const root=document.querySelector('#dashboard .dp-planning');
+    if(!root||!live())return;
+    root.outerHTML=planningCard();
+    document.querySelector('#dashboard .dp-planning '+focus)?.focus({preventScroll:true});
+  }
+  document.addEventListener('click',event=>{
+    const btn=event.target.closest('#dashboard [data-plan-day],#dashboard [data-plan-all]');
+    if(!btn)return;
+    dayOnly=!!btn.dataset.planDay;
+    if(dayOnly)planDay=btn.dataset.planDay;
+    refreshPlanning('.dp-grid [aria-pressed="true"]');
+  });
+  document.addEventListener('change',event=>{
+    const field=event.target;
+    if(field.id==='dpDepartment')planDept=field.value;
+    else if(field.id==='dpMonth'&&field.value&&field.validity.valid){
+      planDay=field.value===E.companyDate().slice(0,7)?E.companyDate():field.value+'-01';
+      dayOnly=true;
+    }else return;
+    refreshPlanning('#'+field.id);
+  });
   function dashboard(){
     if(!live()||!data)return;
-    const user=me(),superAdmin=appState.role==='Super Admin',cloud=data.provider==='SUPABASE';
+    const user=me(),isAdmin=admin(),cloud=data.provider==='SUPABASE';
     const own=data.records.filter(x=>x.employeeId===user.id);
     const pending=data.corrections.filter(x=>x.employee_id===user.id&&x.status==='PENDING_REVIEW').length;
     const personal=[['Recorded days',own.length],['Pending corrections',pending],['Confirmed late days this month',window.employeeAttendancePolicySummary?.().lateDays||0]];
     document.getElementById('dashboard').innerHTML=`
-      <div class="employee-workspace lb-stack${superAdmin?' sa-dashboard':''}">
+      <div class="employee-workspace lb-stack${isAdmin?' sa-dashboard':''}">
         <header class="lb-title">
-          <div>${superAdmin?`<div class="sa-greeting">
+          <div>${isAdmin?`<div class="sa-greeting">
               ${person()?.avatar?'<img alt="" src="'+e(person().avatar)+'">':''}
-              <h2>Hello, ${e(user.name)}</h2><span class="sa-role">Super Admin</span>
-            </div>`:`<span class="ew-eyebrow">${cloud?'DigiRathi HRMS':'Local HRMS'} · ${e(appState.role)}</span>
+              <h2>Hello, ${e(user.name)}</h2><span class="sa-role">${e(appState.role)}</span>
+            </div>`:`<span class="ew-eyebrow">${cloud?'DigiRathi HRMS':'Local HRMS'} · ${e(person()?.role||appState.role)}</span>
             <h2>Hello, ${e(user.name.split(' ')[0])}</h2>`}
-            <p>${D.date(E.companyDate())} · ${superAdmin?e(data.extra?.company?.name||data.identity?.company?.name||'Company overview')+' · India time':cloud?'Records are saved in Supabase.':'Attendance is saved in your local database.'}</p>
+            <p>${D.date(E.companyDate())} · ${isAdmin?e(data.extra?.company?.name||data.identity?.company?.name||'Company overview')+' · India time':cloud?'Records are saved in Supabase.':'Attendance is saved in your local database.'}</p>
           </div>
           <div class="module-actions">
             ${button('Refresh records','refresh',false,'','refresh-cw')}
             ${button('Sign out','logout',false,'','log-out')}
           </div>
         </header>
-        ${superAdmin?adminOverview():''}
+        ${isAdmin?adminOverview():''}
         ${clockCard()}
+        ${attendanceAlerts()}
+        ${planningCard()}
         <div class="module-metrics">${personal.map(([a,b])=>`<div class="module-metric"><span>${e(a)}</span><strong>${b}</strong></div>`).join('')}</div>
-        ${superAdmin?'':adminOverview()+`<section class="ap-card"><h3>Your next steps</h3><div class="module-actions">${button('Open attendance','attendance',true,'','calendar-clock')}${admin()?button('Manage employee accounts','employees',false,'','users'):''}</div><p class="lb-notice">Accounts, attendance policies, clock-ins and correction decisions are saved. Leave applications, review decisions and published salary slips are saved. Email delivery status is available in Settings.</p></section>`}
+        ${isAdmin?'':adminOverview()+`<section class="ap-card"><h3>Your next steps</h3><div class="module-actions">${button('Open attendance','attendance',true,'','calendar-clock')}${admin()?button('Manage employee accounts','employees',false,'','users'):''}</div><p class="lb-notice">Accounts, attendance policies, clock-ins and correction decisions are saved. Leave applications, review decisions and published salary slips are saved. Email delivery status is available in Settings.</p></section>`}
       </div>`;
   }
   function attendance(){
@@ -209,6 +320,7 @@
     const issues=status?.issues||[];
     return issues.length?`<ul>${issues.map(issue=>`<li>${e(issue)}</li>`).join('')}</ul>`:'';
   }
+  const accessOptions=()=>[['EMPLOYEE','Employee'],['TEAM_LEAD','Team Lead'],...(appState.role==='Super Admin'?[['HR_ADMIN','HR']]:[])];
   function editEmployee(id){
     const target=employees.find(p=>p.id===id);
     if(!target||!D.canAdminister(appState.role,me().id,target))return;
@@ -222,7 +334,7 @@
       ${U.field('Assigned shift','shift',target.shift,'text','required maxlength="60"')}
       ${U.field('Calling number','phone',target.phone||'','tel','maxlength="25"')}
       ${U.field('Monthly gross salary (₹)','monthlyGross',target.monthlyGross,'number','required min="0" max="10000000" step="0.01"')}
-      ${superAdmin&&target.role!=='Super Admin'?U.select('Access role','role',[['EMPLOYEE','Employee'],['HR_ADMIN','HR Admin']],target.role==='HR Admin'?'HR_ADMIN':'EMPLOYEE'):''}
+      ${target.role!=='Super Admin'?U.select('Access role','role',accessOptions(),D.adminRole(target.role)):''}
       ${optionalDate('Probation through','probationUntil',target.probationUntil)}
       ${optionalDate('Notice period from','noticeStart',target.noticeStart)}
       ${optionalDate('Notice period through','noticeEnd',target.noticeEnd)}
@@ -432,7 +544,7 @@
     const inventory=data.extra?.assets?.filter(a=>a.status==='Available')||[];
     function field([key,label,type='text',optional]){
       const v=p[key]??'',caption=label+(optional?' (optional)':'');
-      if(key==='role')return appState.role==='Super Admin'?U.select(label,key,[['EMPLOYEE','Employee'],['HR_ADMIN','HR Admin']],v):'<p>Access · Employee</p>';
+      if(key==='role')return U.select(label,key,accessOptions(),v);
       if(Array.isArray(type))return U.select(label,key,type,v);
       if(type==='manager')return U.select(caption,key,[['','No reporting manager'],...employees.filter(x=>x.status==='Active').map(x=>[x.id,x.name+' · '+x.id])],v);
       if(type==='area')return U.area(caption,key,v,(optional?'':'required ')+'maxlength="1200"');
@@ -525,7 +637,7 @@
     }catch{
       location.reload();
     }},'Save login details');addPasswordEyes(document.getElementById('moduleDialog'));}
-  const actions={'onboarding-record':viewOnboarding,credentials,'open-leave':()=>setView('leave'),'open-payroll':()=>setView('payroll'),'edit-employee':editEmployee,offboard:id=>accountAccess(id,'OFFBOARD'),reactivate:id=>accountAccess(id,'REACTIVATE'),'independent-reviewer':chooseReviewer,refresh:async()=>{await reload();showToast('Records refreshed.');},'in-office':()=>punch('OFFICE'),'in-wfh':()=>punch('WFH'),out:()=>punch('OUT'),'break-in':()=>changeBreak('IN'),'break-out':()=>changeBreak('OUT'),correction,review,onboard,invite:async id=>{const r=await apiRequest('/api/v1/employees/'+id+'/welcome-email',{method:'POST',body:'{}',signal:AbortSignal.timeout(30000)});await reload();emailResult(r.emailDelivery,employees.find(p=>p.id===id));},'attendance-settings':()=>{attendanceDestination='policy';setView('attendance');},attendance:()=>{attendanceDestination='records';setView('attendance');},employees:()=>setView('employees'),logout:async()=>{await apiRequest('/api/v1/auth/logout',{method:'POST',body:'{}'});location.reload();}};
+  const actions={'review-probation':reviewProbation,'missing-correction':id=>correction(data.records.find(r=>r.id===id&&r.employeeId===me().id)),'onboarding-record':viewOnboarding,credentials,'open-leave':()=>setView('leave'),'open-payroll':()=>setView('payroll'),'edit-employee':editEmployee,offboard:id=>accountAccess(id,'OFFBOARD'),reactivate:id=>accountAccess(id,'REACTIVATE'),'independent-reviewer':chooseReviewer,refresh:async()=>{await reload();showToast('Records refreshed.');},'in-office':()=>punch('OFFICE'),'in-wfh':()=>punch('WFH'),out:()=>punch('OUT'),'break-in':()=>changeBreak('IN'),'break-out':()=>changeBreak('OUT'),correction,review,onboard,invite:async id=>{const r=await apiRequest('/api/v1/employees/'+id+'/welcome-email',{method:'POST',body:'{}',signal:AbortSignal.timeout(30000)});await reload();emailResult(r.emailDelivery,employees.find(p=>p.id===id));},'attendance-settings':()=>{attendanceDestination='policy';setView('attendance');},attendance:()=>{attendanceDestination='records';setView('attendance');},employees:()=>setView('employees'),logout:async()=>{await apiRequest('/api/v1/auth/logout',{method:'POST',body:'{}'});location.reload();}};
   document.addEventListener('click',event=>{const b=event.target.closest('[data-local-action]');if(!b)return;run(()=>actions[b.dataset.localAction]?.(b.dataset.id));});
   document.addEventListener('submit',event=>{if(event.target.id!=='lbPayrollPreview')return;event.preventDefault();const v=Object.fromEntries(new FormData(event.target));payMonth=Number(v.month);payYear=Number(v.year);run(payrollPreview);});
   for(const [name,renderer] of Object.entries({renderDashboard:dashboard,renderAttendance:attendance,renderEmployees:accounts,renderPayroll:payroll,renderPayrollSuite:payroll,renderSettings:settings})){const original=window[name];window[name]=function(...args){return live()?renderer():original?.apply(this,args);};}
@@ -546,6 +658,32 @@
     form.addEventListener('submit',async event=>{event.preventDefault();const v=Object.fromEntries(new FormData(form)),b=event.submitter;b.disabled=true;try{D.requireValue(v.password===v.confirm,'Passwords do not match.');const user=await apiRequest(activation?'/api/v1/accounts/activate':'/api/v1/setup',{method:'POST',silentAuth:true,body:JSON.stringify(activation?{token:activation,password:v.password}:{name:v.name,email:v.email,loginId:v.loginId,password:v.password})});form.reset();history.replaceState({},'','/');await hydrateAuthenticatedApp(user);}catch(err){form.querySelector('#lbSetupError').textContent=err.message;}finally{b.disabled=false;}});
   }
   window.connectBackend=async()=>{if(isResetPasswordRoute()){showResetPassword();document.body.classList.remove('auth-pending');return;}const activation=new URLSearchParams(location.search).get('activate');if(activation){document.body.classList.remove('auth-pending');setupForm(activation);return;}try{const setup=await apiRequest('/api/v1/setup',{silentAuth:true});appState.backendProvider=setup.provider||'LOCAL';if(setup.required){showLogin('Create the first Super Admin account.');setupForm();return;}await hydrateAuthenticatedApp(await apiRequest('/api/v1/auth/me',{silentAuth:true}));}catch(err){showLogin(err.message==='Please login again.'?(document.getElementById('loginForm').dataset.firstLogin?'Temporary passwords expire after 24 hours. Ask HR to resend yours if it expired.':'Sign in with your employee account.'):err.message);}};
+  let checkingClock=false,lastSlot='';
+  async function checkClockAlert(){
+    if(checkingClock||!live()||!data||appState.role==='Super Admin'||document.hidden)return;
+    const user=person();
+    if(!user||user.status!=='Active'||user.id!==appState.backendUser.employeeCode)return;
+    const slot=P.clockSlot(user.shift,Date.now());
+    if(!slot)return;
+    const key=user.id+'-'+slot.due;
+    if(lastSlot===key)return;
+    checkingClock=true;
+    try{
+      const {alert}=await apiRequest('/api/v1/attendance/clock-in-alert',{
+        method:'POST',body:'{}',silentAuth:true,signal:AbortSignal.timeout(15000)
+      });
+      if(!live()||user.id!==me().id)return;
+      lastSlot=key;
+      if(!alert||alert.employeeId!==user.id||appState.role==='Super Admin')return;
+      notifications.unshift({clockEmployee:user.id,category:alert.title,message:alert.message,
+        roles:[appState.role],time:alert.time+' IST',read:false});
+      renderNotifications();
+      showToast(alert.title+' · '+alert.message,'info');
+    }catch{/* The next timer tick retries only while the reminder is due. */}
+    finally{checkingClock=false;}
+  }
+  document.addEventListener('visibilitychange',checkClockAlert);
+  setInterval(checkClockAlert,15000);
   window.LocalHRMS={data,reload,onboard:()=>run(onboard)};
   setInterval(()=>{if(!live())return;const timer=document.getElementById('lbBreakTime');if(timer)timer.textContent=breakTime();const duration=document.getElementById('lbDuration');if(duration)duration.textContent=E.attendance({date:appState.attendanceDate,checkInAt:appState.clockInTime,checkOutAt:appState.clockOutTime},{shiftValue:person()?.shift}).timer;},1000);
 })();

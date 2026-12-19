@@ -389,8 +389,9 @@ function shiftSelectorField() {
 function onboardAccessField() {
   const target=workflowState.options.employeeId?administrativeEmployee(workflowState.options.employeeId):null;
   if(target?.role==='Super Admin')return '<label class="field">Type of access<input value="Super Admin" readonly aria-readonly="true"><small>Super Admin access is preserved.</small></label>';
-  if(appState.role==='Super Admin')return selectField('Type of access','role',[{value:'EMPLOYEE',label:'Employee'},{value:'HR_ADMIN',label:'HR Admin'}],{help:'Managers use Employee access. Only Super Admin can assign HR Admin access.'});
-  return '<label class="field">Type of access<input value="Employee" readonly aria-readonly="true"><small>Only Super Admin can assign HR Admin access.</small></label>';
+  const options=[{value:'EMPLOYEE',label:'Employee'},{value:'TEAM_LEAD',label:'Team Lead'}];
+  if(appState.role==='Super Admin')options.push({value:'HR_ADMIN',label:'HR'});
+  return selectField('Type of access','role',options,{help:'Team Leads can view upcoming department leave.'});
 }
 
 function renderOnboardStep() {

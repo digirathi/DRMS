@@ -31,7 +31,7 @@ test('the owner’s HR reviewer can independently review only designated workflo
     });
     await request(admin,settings,'PUT',200,{reviewerId:target.id,version:first.version,reason});
     assert.deepEqual((await request(reviewer.client,'/api/v1/auth/me','GET',200)).roles,['HR_ADMIN']);
-    await request(reviewer.client,'/api/admin/leave/audit','GET',403);
+    await request(reviewer.client,'/api/admin/leave/audit','GET',200);
     await request(reviewer.client,'/api/v1/payroll/payout-export','POST',403,{year:2026,month:9,preview:true});
     await request(reviewer.client,review,'POST',200,approvals);
     const firstFresh=(await bootstrap(admin)).employees.find(p=>p.id===first.id);

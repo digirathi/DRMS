@@ -1,4 +1,5 @@
 'use strict';
+const {teamPlanning,calendarFields}=require('./supabase/functions/hrms-api/team-planning.mjs');
 /* Local, same-origin attendance service. No sample employees are imported. */
 const {DatabaseSync}=require('node:sqlite');
 const crypto=require('node:crypto'),net=require('node:net'),fs=require('node:fs'),path=require('node:path');
@@ -30,6 +31,9 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
   const get=(sql,...v)=>db.prepare(sql).get(...v),all=(sql,...v)=>db.prepare(sql).all(...v),run=(sql,...v)=>db.prepare(sql).run(...v);
   db.exec('CREATE TABLE IF NOT EXISTS employee_onboarding(employee_id TEXT PRIMARY KEY REFERENCES employees(id),record TEXT NOT NULL)');
   if(!db.prepare("PRAGMA table_info(attendance)").all().some(c=>c.name==='breaks'))db.exec("ALTER TABLE attendance ADD COLUMN breaks TEXT NOT NULL DEFAULT '[]'");
+  if(!all('PRAGMA table_info(employee_onboarding)').some(c=>c.name==='calendar_fields'))db.exec('ALTER TABLE employee_onboarding ADD COLUMN calendar_fields TEXT');
+  if(!all('PRAGMA table_info(employees)').some(c=>c.name==='team_lead'))db.exec('ALTER TABLE employees ADD COLUMN team_lead INTEGER NOT NULL DEFAULT 0');
+  if(!all('PRAGMA table_info(employees)').some(c=>c.name==='probation_reviewed_until'))db.exec('ALTER TABLE employees ADD COLUMN probation_reviewed_until TEXT');
   const employeeColumns=all('PRAGMA table_info(employees)').map(r=>r.name);
   for(const [name,definition] of [['phone',"TEXT NOT NULL DEFAULT ''"],['auth_login_email','TEXT'],['probation_until','TEXT'],['notice_start','TEXT'],['notice_end','TEXT'],['independent_reviewer_id','TEXT']])if(!employeeColumns.includes(name))db.exec('ALTER TABLE employees ADD COLUMN '+name+' '+definition);
   const columns=all('PRAGMA table_info(accounts)').map(r=>r.name);
@@ -41,12 +45,12 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
   const policyAt=(day=date())=>{const row=get("SELECT * FROM policies WHERE kind='late' AND effective<=? ORDER BY effective DESC,id DESC LIMIT 1",day);return row?{...JSON.parse(row.payload),version:row.id,effective:row.effective}:{...P.defaults,version:0,effective:monthStart()};};
   const office=()=>{const r=get("SELECT * FROM policies WHERE kind='office' ORDER BY id DESC LIMIT 1");return r?{...JSON.parse(r.payload),version:r.id}:{requireGps:false,requireIp:false,lat:0,lng:0,radiusMeters:150,maxAccuracyMeters:100,ips:[],version:0};};
   const weekend=()=>{const r=get("SELECT * FROM policies WHERE kind='weekend' ORDER BY id DESC LIMIT 1");return r?D.weekendTimeline(JSON.parse(r.payload)):[{effective:'2000-01-01',pattern:'ALL',fifth:false}];};
-  const employee=r=>({id:r.id,backendId:r.id,name:r.name,fullName:r.name,employeeId:r.id,employeeCode:r.id,email:r.email,dept:r.department,department:r.department,designation:r.designation,phone:r.phone,probationUntil:r.probation_until,noticeStart:r.notice_start,noticeEnd:r.notice_end,role:D.accessRole(r.role),shift:r.shift,status:r.active?'Active':'Inactive',monthlyGross:r.monthly_gross,version:r.version,attendance:'Not Started',accountState:get('SELECT must_change_password FROM accounts WHERE employee_id=?',r.id)?.must_change_password?'PASSWORD_SETUP':get('SELECT employee_id FROM accounts WHERE employee_id=?',r.id)?'ACTIVE':'INVITED',mailDelivery:get('SELECT status,attempted_at,sent_at,error_code FROM onboarding_mail WHERE employee_id=?',r.id)||null});
+  const employee=r=>({id:r.id,backendId:r.id,name:r.name,fullName:r.name,employeeId:r.id,employeeCode:r.id,email:r.email,dept:r.department,department:r.department,designation:r.designation,phone:r.phone,probationUntil:r.probation_until,probationReviewedUntil:r.probation_reviewed_until,noticeStart:r.notice_start,noticeEnd:r.notice_end,role:D.accessRole(r.role==='EMPLOYEE'&&r.team_lead?'TEAM_LEAD':r.role),shift:r.shift,status:r.active?'Active':'Inactive',monthlyGross:r.monthly_gross,version:r.version,attendance:'Not Started',accountState:get('SELECT must_change_password FROM accounts WHERE employee_id=?',r.id)?.must_change_password?'PASSWORD_SETUP':get('SELECT employee_id FROM accounts WHERE employee_id=?',r.id)?'ACTIVE':'INVITED',mailDelivery:get('SELECT status,attempted_at,sent_at,error_code FROM onboarding_mail WHERE employee_id=?',r.id)||null});
   const safeEmployee=(r,actor)=>{const p=employee(r);if(r.independent_reviewer_id===actor.id||r.id===actor.id)p.independentReviewerId=r.independent_reviewer_id||null;if(actor.role==='EMPLOYEE'&&actor.id!==r.id)delete p.monthlyGross;return p;};
-  const permissions=r=>['ATTENDANCE_READ_SELF','ATTENDANCE_CLOCK','LEAVE_APPLY',...(r==='EMPLOYEE'?[]:['EMPLOYEE_READ','ATTENDANCE_READ_ALL','PAYROLL_READ','REPORT_EXPORT']),...(r==='SUPER_ADMIN'?['SETTINGS_UPDATE','EMPLOYEE_CREATE']:[])];
+  const permissions=r=>['ATTENDANCE_READ_SELF','ATTENDANCE_CLOCK','LEAVE_APPLY',...(r==='EMPLOYEE'?[]:['EMPLOYEE_READ','ATTENDANCE_READ_ALL','PAYROLL_READ','REPORT_EXPORT']),...(r==='SUPER_ADMIN'?['SETTINGS_UPDATE','EMPLOYEE_CREATE']:r==='HR_ADMIN'?['EMPLOYEE_CREATE']:[])];
   const me=r=>{const pending=!!get('SELECT must_change_password FROM accounts WHERE employee_id=?',r.id)?.must_change_password;return {userId:r.id,employeeId:r.id,employeeCode:r.id,displayName:r.name,email:r.email,roles:[r.role],permissions:pending?[]:permissions(r.role),mustChangePassword:pending,loginId:get('SELECT login_id FROM accounts WHERE employee_id=?',r.id)?.login_id||null};};
   const record=r=>r?{id:r.id,employeeId:r.employee_id,date:r.date,checkInAt:r.check_in,breaks:JSON.parse(r.breaks||'[]'),checkOutAt:r.check_out,clockIn:new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(Date.parse(r.check_in)),clockOut:r.check_out?new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(Date.parse(r.check_out)):'',mode:r.mode,workMode:r.mode,verification:r.verification,shift:r.shift,status:r.check_out?'COMPLETED':'CLOCKED_IN',version:r.version}:null;
-  const notifications=createNotifications({db,mailer,now});
+  const notifications=createNotifications({db,mailer,now,shiftAlerts:true});
   const holidays=()=>all('SELECT * FROM holidays ORDER BY date');
   const hr=createHR({db,now,check,tx,audit,notifications,policyAt,weekend,record,holidays});
   const attempts=new Map();
@@ -59,7 +63,7 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
     const temporaryPassword='DR!'+token().slice(0,22),attempt=crypto.randomUUID(),configured=mailer.status().configured,expiresAt=now()+24*3600000;
     tx(()=>{check(get('SELECT active FROM employees WHERE id=?',target.id)?.active,'This employee is offboarded.',409);const existing=get('SELECT * FROM accounts WHERE employee_id=?',target.id),previous=get('SELECT * FROM onboarding_mail WHERE employee_id=?',target.id);check(!existing||existing.must_change_password,'This account is already active. Welcome emails cannot reset an active password.',409);check(!previous||now()-previous.attempted_at>=60000||previous.status==='NOT_CONFIGURED'&&configured,'Wait one minute before resending this welcome email.',429);setPassword(target.id,temporaryPassword,{temporary:true});run('DELETE FROM sessions WHERE employee_id=?',target.id);run('UPDATE invitations SET used=1 WHERE employee_id=?',target.id);run('INSERT INTO onboarding_mail(employee_id,status,attempt_id,attempted_at,sent_at,error_code) VALUES(?,?,?,?,NULL,NULL) ON CONFLICT(employee_id) DO UPDATE SET status=excluded.status,attempt_id=excluded.attempt_id,attempted_at=excluded.attempted_at,sent_at=NULL,error_code=NULL',target.id,configured?'SENDING':'NOT_CONFIGURED',attempt,now());audit(actor.id,'WELCOME_CREDENTIAL_ISSUED',target.id,{expiresAt:new Date(expiresAt).toISOString()});});
     if(!configured)return {status:'NOT_CONFIGURED',message:'Account created, but email is not configured. Configure Gmail and resend the welcome email.'};
-    let status='SENT',errorCode=null;try{await mailer.sendWelcome({name:target.name,email:target.email,employeeId:target.id,role:D.accessRole(target.role),temporaryPassword,expiresAt});}catch(err){status='FAILED';errorCode=err.code==='EAUTH'?'SMTP_AUTH_FAILED':err.code==='RECIPIENT_REJECTED'?'RECIPIENT_REJECTED':'SMTP_DELIVERY_FAILED';}
+    let status='SENT',errorCode=null;try{await mailer.sendWelcome({name:target.name,email:target.email,employeeId:target.id,role:D.accessRole(target.team_lead&&target.role==='EMPLOYEE'?'TEAM_LEAD':target.role),temporaryPassword,expiresAt});}catch(err){status='FAILED';errorCode=err.code==='EAUTH'?'SMTP_AUTH_FAILED':err.code==='RECIPIENT_REJECTED'?'RECIPIENT_REJECTED':'SMTP_DELIVERY_FAILED';}
     tx(()=>{run('UPDATE onboarding_mail SET status=?,sent_at=?,error_code=? WHERE employee_id=? AND attempt_id=?',status,status==='SENT'?now():null,errorCode,target.id,attempt);audit(actor.id,'WELCOME_EMAIL_'+status,target.id,{errorCode});});
     return {status,message:status==='SENT'?'Gmail accepted the welcome email. The temporary password expires after 24 hours.':'Account created, but the welcome email failed. Check Gmail configuration and resend.',errorCode};
   }
@@ -69,7 +73,7 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
   const superAdmin=actor=>check(actor.role==='SUPER_ADMIN','Only Super Admin can change company attendance policies.',403);
   const mayManage=(actor,target)=>check(target&&D.canAdminister(actor.role,actor.id,{id:target.id,role:target.role}),'Only Super Admin can manage administrator records. You cannot review your own correction.',403);
   function startSession(res,actor,req){const t=token(),pending=me(actor).mustChangePassword,seconds=pending?900:28800;run('DELETE FROM sessions WHERE expires<=?',now());run('INSERT INTO sessions VALUES(?,?,?,?)',hash(t),actor.id,token(),now()+seconds*1000);const publicUrl=mailer.publicOrigin?new URL(mailer.publicOrigin):null,secure=req?.socket.encrypted||publicUrl?.protocol==='https:'&&req?.headers.host===publicUrl.host;res.setHeader('Set-Cookie',`dr_session=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}${secure?'; Secure':''}`);return me(actor);}
-  function values(v){const name=String(v.name||'').trim(),email=String(v.email||'').trim().toLowerCase(),shift=String(v.shift||'09:00 AM - 06:00 PM').trim(),role=v.role||'EMPLOYEE',gross=Number(v.monthlyGross||0);check(name.length>=2&&name.length<=100,'Enter a name with 2–100 characters.');check(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)&&email.length<=254,'Enter a valid email.');check(['HR_ADMIN','EMPLOYEE'].includes(role),'Choose HR Admin or Employee access.');const times=shift.match(/\d{1,2}:\d{2}(?:\s*[AP]M)?/gi);check(times?.length===2&&times.every(x=>P.time(x)!==null)&&P.time(times[0])!==P.time(times[1]),'Enter a valid shift, for example 09:00 AM - 06:00 PM.');check(Number.isFinite(gross)&&gross>=0&&gross<=10000000,'Enter a valid monthly gross salary.');return {name,email,shift,role,gross,department:String(v.department||'General').trim().slice(0,100),designation:String(v.designation||'Employee').trim().slice(0,100)};}
+  function values(v){const name=String(v.name||'').trim(),email=String(v.email||'').trim().toLowerCase(),shift=String(v.shift||'09:00 AM - 06:00 PM').trim(),role=v.role||'EMPLOYEE',gross=Number(v.monthlyGross||0);check(name.length>=2&&name.length<=100,'Enter a name with 2–100 characters.');check(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)&&email.length<=254,'Enter a valid email.');check(['HR_ADMIN','TEAM_LEAD','EMPLOYEE'].includes(role),'Choose HR, Team Lead or Employee access.');const times=shift.match(/\d{1,2}:\d{2}(?:\s*[AP]M)?/gi);check(times?.length===2&&times.every(x=>P.time(x)!==null)&&P.time(times[0])!==P.time(times[1]),'Enter a valid shift, for example 09:00 AM - 06:00 PM.');check(Number.isFinite(gross)&&gross>=0&&gross<=10000000,'Enter a valid monthly gross salary.');return {name,email,shift,role,gross,department:String(v.department||'General').trim().slice(0,100),designation:String(v.designation||'Employee').trim().slice(0,100)};}
   async function body(req){check((req.headers['content-type']||'').split(';')[0]==='application/json','Send JSON data.',415);let text='',size=0;req.setEncoding('utf8');for await(const chunk of req){size+=Buffer.byteLength(chunk);text+=chunk;check(size<=(req.url==='/api/v1/employees/onboard'?11400000:req.url==='/api/v1/profile/image'?1500000:32768),'Request too large.',413);}try{return JSON.parse(text||'{}');}catch{error(400,'Invalid JSON.');}}
   async function handle(req,res){
     const url=new URL(req.url,'http://local'),route=url.pathname,method=req.method,ip=String(req.socket.remoteAddress||'').replace(/^::ffff:/,'');
@@ -88,7 +92,7 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
         limit('activate:'+ip);const v=await body(req),actor=tx(()=>{const invitation=get('SELECT * FROM invitations WHERE token_hash=? AND used=0 AND expires>?',hash(String(v.token||'')),now());check(invitation,'This invitation expired or has already been used.',400);check(get('SELECT active FROM employees WHERE id=?',invitation.employee_id)?.active,'This employee account is inactive.',403);setPassword(invitation.employee_id,v.password);run('UPDATE invitations SET used=1 WHERE token_hash=?',invitation.token_hash);audit(invitation.employee_id,'ACCOUNT_ACTIVATED',invitation.employee_id,{});return get('SELECT * FROM employees WHERE id=?',invitation.employee_id);});return reply(201,startSession(res,actor,req));
       }
       const s=signedIn(req),a=s.actor;
-      if(route.startsWith('/api/admin/leave/')&&a.role!=='SUPER_ADMIN')return reply(403,{success:false,message:'You do not have permission to access leave management.'});
+      if(route.startsWith('/api/admin/leave/')&&a.role==='EMPLOYEE')return reply(403,{success:false,message:'You do not have permission to access leave management.'});
       if(!['GET','HEAD'].includes(method))check(req.headers['x-csrf-token']===s.csrf,'Your session changed. Refresh and retry.',403);
       if(route==='/api/v1/auth/me'&&method==='GET')return reply(200,me(a));
       if(route==='/api/v1/auth/csrf'&&method==='GET')return reply(200,{headerName:'X-CSRF-Token',token:s.csrf});
@@ -109,7 +113,9 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
       if(route==='/api/v1/settings/email-status'&&method==='GET'){admin(a);return reply(200,mailer.status());}
       if(route==='/api/v1/local/bootstrap'&&method==='GET'){
         const staff=all('SELECT * FROM employees ORDER BY name').filter(r=>a.role!=='EMPLOYEE'||r.id===a.id),records=all(a.role==='EMPLOYEE'?'SELECT * FROM attendance WHERE employee_id=? ORDER BY date DESC':'SELECT * FROM attendance ORDER BY date DESC',...(a.role==='EMPLOYEE'?[a.id]:[]));
-        const latest=get("SELECT * FROM policies WHERE kind='late' ORDER BY id DESC LIMIT 1");return reply(200,{hr:hr.bootstrap(a),identity:a.role==='SUPER_ADMIN'?{
+        const latest=get("SELECT * FROM policies WHERE kind='late' ORDER BY id DESC LIMIT 1");return reply(200,{hr:hr.bootstrap(a),
+          planning:await teamPlanning(a,date(),all,JSON.parse),
+          identity:a.role==='SUPER_ADMIN'?{
           company:{...get('SELECT * FROM local_company WHERE id=1'),logo:get("SELECT image FROM local_images WHERE owner='company'")?.image},
           avatar:get('SELECT image FROM local_images WHERE owner=?','profile:'+a.id)?.image
         }:undefined,holidays:holidays(),emailStatus:a.role==='EMPLOYEE'?{configured:mailer.status().configured}:mailer.status(),employees:staff.map(r=>safeEmployee(r,a)),policy:policyAt(),policyRevision:latest?.id||0,editablePolicy:latest?{...JSON.parse(latest.payload),effective:latest.effective,version:latest.id}:policyAt(),office:office(),weekendSchedules:weekend(),weekendVersion:get("SELECT id FROM policies WHERE kind='weekend' ORDER BY id DESC LIMIT 1")?.id||0,records:[...records.map(record),...hr.bootstrap(a).absences.map(r=>({id:'leave-'+r.request_id+'-'+r.date,employeeId:r.employee_id,date:r.date,status:'ON_LEAVE',clockIn:'',clockOut:'',mode:'LEAVE',verification:'APPROVED_LEAVE'}))],observedIp:ip,corrections:all(a.role==='EMPLOYEE'?'SELECT * FROM corrections WHERE employee_id=? ORDER BY created_at DESC':'SELECT * FROM corrections ORDER BY created_at DESC',...(a.role==='EMPLOYEE'?[a.id]:[])).map(r=>({...r,original:JSON.parse(r.original),proposed:JSON.parse(r.proposed)}))});
@@ -201,6 +207,8 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
       check(actor?.active&&D.canAdminister(actor.role,actor.id,old),'You cannot edit this employee profile.',403);
       check(old.version===Number(v.version),'Employee details changed. Refresh before saving.',409);
       const profile=D.employeeProfile(v,old);
+      const lead=v.role===undefined?old.team_lead:v.role==='TEAM_LEAD'?1:0;
+      if(profile.role==='TEAM_LEAD')profile.role='EMPLOYEE';
       check(old.role==='SUPER_ADMIN'?profile.role===old.role:['HR_ADMIN','EMPLOYEE'].includes(profile.role),'Use account access to change Super Admin privileges.');
       const emailChanged=profile.email!==old.email;
       check(actor.role==='SUPER_ADMIN'||profile.role===old.role&&!emailChanged,'Only Super Admin can change access roles or official email.',403);
@@ -211,14 +219,29 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
         run("DELETE FROM onboarding_mail WHERE employee_id=? AND EXISTS (SELECT 1 FROM accounts WHERE employee_id=? AND must_change_password=1)",id,id);
       }
       if(emailChanged||profile.role!==old.role)run('DELETE FROM sessions WHERE employee_id=?',id);
-      run('UPDATE employees SET name=?,designation=?,department=?,phone=?,monthly_gross=?,role=?,shift=?,email=?,probation_until=?,notice_start=?,notice_end=?,version=version+1 WHERE id=?',
-        profile.name,profile.designation,profile.department,profile.phone,profile.gross,profile.role,profile.shift,profile.email,
+      run('UPDATE employees SET name=?,designation=?,department=?,phone=?,monthly_gross=?,role=?,team_lead=?,shift=?,email=?,probation_until=?,notice_start=?,notice_end=?,version=version+1 WHERE id=?',
+        profile.name,profile.designation,profile.department,profile.phone,profile.gross,profile.role,lead,profile.shift,profile.email,
         profile.probationUntil,profile.noticeStart,profile.noticeEnd,id);
       if(old.role==='HR_ADMIN'&&profile.role!=='HR_ADMIN')run('UPDATE employees SET independent_reviewer_id=NULL,version=version+1 WHERE independent_reviewer_id=?',id);
-      audit(a.id,'EMPLOYEE_UPDATED',id,{name:profile.name,department:profile.department,role:profile.role,shift:profile.shift,emailChanged,reason});
+      audit(a.id,'EMPLOYEE_UPDATED',id,{name:profile.name,department:profile.department,role:lead?'TEAM_LEAD':profile.role,shift:profile.shift,emailChanged,reason});
     });
     return reply(200,{success:true});
   }
+      const reviewReminder=route.match(/^\/api\/v1\/employees\/([^/]+)\/probation-review$/);
+      if(reviewReminder&&method==='POST'){
+        admin(a);
+        const v=await body(req),id=reviewReminder[1];
+        tx(()=>{
+          const target=get('SELECT * FROM employees WHERE id=? AND active=1',id);
+          mayManage(a,target);
+          check(a.id!==id,'Another administrator must review your probation.',403);
+          check(target.probation_until&&target.probation_until===v.until,'The probation date changed. Refresh and try again.',409);
+          const saved=run('UPDATE employees SET probation_reviewed_until=? WHERE id=? AND probation_until=? AND (probation_reviewed_until IS NULL OR probation_reviewed_until<>?)',v.until,id,v.until,v.until);
+          check(saved.changes===1,'The reminder changed. Refresh your dashboard.',409);
+          audit(a.id,'PROBATION_REVIEWED',id,{until:v.until});
+        });
+        return reply(200,{success:true});
+      }
       const onboardingView=route.match(/^\/api\/v1\/employees\/([^/]+)\/onboarding$/);
       if(onboardingView&&method==='GET'){
         admin(a);
@@ -231,16 +254,16 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
       if(route==='/api/v1/employees/onboard'&&method==='POST'){
         admin(a);
         const v=await body(req),p=v.profile===undefined?null:D.onboarding(v.profile),x=values(p||v);
-        check(a.role==='SUPER_ADMIN'||x.role==='EMPLOYEE','Only Super Admin can assign HR Admin access.',403);
+        check(D.canAssignAccess(a.role,x.role),'Only Super Admin can assign HR Admin access.',403);
         const id='EMP-'+crypto.randomUUID();
         tx(()=>{
           check(!(get('SELECT id FROM employees WHERE email=? OR auth_login_email=?',x.email,x.email)),'This email already has an employee account.',409);
           if(p?.managerId)check(get('SELECT id FROM employees WHERE id=? AND active=1',p.managerId),'Choose an active reporting manager.');
-          run('INSERT INTO employees(id,name,email,role,department,designation,shift,monthly_gross,phone,probation_until) VALUES(?,?,?,?,?,?,?,?,?,?)',
-            id,x.name,x.email,x.role,x.department,x.designation,x.shift,x.gross,p?.phone||'',p?.probationUntil||null);
+          run('INSERT INTO employees(id,name,email,role,department,designation,shift,monthly_gross,phone,probation_until,team_lead) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+            id,x.name,x.email,x.role==='TEAM_LEAD'?'EMPLOYEE':x.role,x.department,x.designation,x.shift,x.gross,p?.phone||'',p?.probationUntil||null,x.role==='TEAM_LEAD'?1:0);
           if(p){
             check(!p.assetIds.length,'Inventory assignment requires cloud mode.');
-            run('INSERT INTO employee_onboarding(employee_id,record) VALUES(?,?)',id,JSON.stringify(p));
+            run('INSERT INTO employee_onboarding(employee_id,record,calendar_fields) VALUES(?,?,?)',id,JSON.stringify(p),JSON.stringify(calendarFields(p)));
           }
           audit(a.id,'EMPLOYEE_CREATED',id,{name:x.name,role:x.role});
         });
@@ -259,6 +282,10 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
       }
       if(route==='/api/v1/attendance/office'&&method==='PUT'){
         superAdmin(a);const v=await body(req),o=P.office(v),note=D.reason(v.reason);check(o.requireGps||o.requireIp,'Enable GPS or office IP verification.');check(o.ips.every(x=>net.isIP(x)),'Enter valid IPv4 or IPv6 addresses, separated by commas.');tx(()=>{check(Number(v.expectedVersion)===office().version,'The office settings changed. Reload before saving.',409);run("INSERT INTO policies(kind,effective,payload) VALUES('office',?,?)",date(),JSON.stringify(o));audit(a.id,'OFFICE_VERIFICATION_CHANGED','company',{...o,reason:note});});return reply(200,office());
+      }
+      if(route==='/api/v1/attendance/clock-in-alert'&&method==='POST'){
+        await body(req);
+        return reply(200,{alert:a.role==='SUPER_ADMIN'?null:await notifications.alerts.schedule(a.id)});
       }
       if(route==='/api/v1/attendance/today'&&method==='GET')return reply(200,record(get('SELECT * FROM attendance WHERE employee_id=? AND check_out IS NULL ORDER BY date DESC LIMIT 1',a.id))||record(get('SELECT * FROM attendance WHERE employee_id=? AND date=?',a.id,date()))||{checkInAt:null,checkOutAt:null,status:hr.fullLeave(a.id,date())?'ON_LEAVE':'NOT_STARTED'});
       if(route==='/api/v1/attendance/clock-in'&&method==='POST'){
@@ -319,7 +346,7 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
   }
   const holiday=route.match(/^\/api\/v1\/settings\/holidays(?:\/([^/]+))?$/);
   if(holiday&&(!holiday[1]&&method==='POST'||holiday[1]&&['PUT','DELETE'].includes(method))){
-    superAdmin(a);
+    check(['HR_ADMIN','SUPER_ADMIN'].includes(a.role),'Only administrators can manage holidays.',403);
     const v=await body(req),reason=D.reason(v.reason),id=holiday[1]||crypto.randomUUID();
     tx(()=>{
       const old=get('SELECT * FROM holidays WHERE id=?',id);

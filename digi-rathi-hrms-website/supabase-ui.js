@@ -97,9 +97,9 @@
  function holidayCard(){
   const list=companyHolidays();
   return `<section class="ap-card"><div class="lb-title"><div><h3>Company holidays</h3><p>Holiday dates are used by leave and attendance calculations.</p></div>
-    ${sa()?b('Add holiday','holiday','','','calendar-plus'):''}</div>
-    ${list.length?table(['Date','Holiday',...(sa()?['Actions']:[])],list.map(h=>[D.date(h.date),e(h.name),
-      ...(sa()?['<div class="module-actions">'+b('Edit','holiday-edit',h.id,false,'square-pen')+b('Remove','holiday-remove',h.id,false,'trash-2')+'</div>']:[])])):note('No company holidays have been added.')}</section>`;
+    ${admin()?b('Add holiday','holiday','','','calendar-plus'):''}</div>
+    ${list.length?table(['Date','Holiday',...(admin()?['Actions']:[])],list.map(h=>[D.date(h.date),e(h.name),
+      ...(admin()?['<div class="module-actions">'+b('Edit','holiday-edit',h.id,false,'square-pen')+b('Remove','holiday-remove',h.id,false,'trash-2')+'</div>']:[])])):note('No company holidays have been added.')}</section>`;
  }
  function localSettings(){
   const root=document.getElementById('settings');

@@ -18,7 +18,7 @@ Open http://127.0.0.1:4174. The existing installation uses a private Supabase co
 
 When the database has no accounts, the loopback-only setup page creates the first Super Admin. Choose your own login ID, email and password. An initial temporary password supplied privately by the administrator must be changed before dashboard access. Login IDs and passwords can later be changed in **Settings → Change login ID & password**, after verifying the current password. Credentials are never committed to this repository.
 
-Exactly three access roles exist: Super Admin, HR Admin and Employee. Manager remains a designation with Employee access. Empty sections fill only after authorized users save real records. Default policy/configuration templates do not grant leave balances or create employee transactions.
+DRMS provides Super Admin, HR Admin, Team Lead and Employee access. Team Leads retain employee permissions with a read-only department leave schedule. Manager remains a designation with Employee access. Empty sections fill only after authorized users save real records. Default policy/configuration templates do not grant leave balances or create employee transactions.
 
 ## Checks
 

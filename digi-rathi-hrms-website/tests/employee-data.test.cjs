@@ -35,9 +35,12 @@ test('Data scopes pay, check-ins and partial leave by department and date',()=>{
   assert.match(root.innerHTML,/Recorded check-ins<\/span><strong>3</);
   assert.match(root.innerHTML,/Approved leave days<\/span><strong>1</);
 });
-test('Data clears for non-owner roles and signed-out sessions',()=>{
+test('Data is available to HR and clears for personal roles and signed-out sessions',()=>{
   const {ctx,root}=fixture();
-  for(const role of ['Employee','HR Admin','Manager','Super Admin']){
+  ctx.appState.role='HR Admin';
+  ctx.renderEmployeeData();
+  assert.match(root.innerHTML,/Employee overview/);
+  for(const role of ['Employee','Team Lead','Manager','Super Admin']){
     ctx.appState.role=role;
     if(role==='Super Admin') ctx.appState.backendUser=null;
     root.innerHTML='private';
