@@ -26,7 +26,24 @@ async function handleRequest(req,res,backend) {
   if(!PUBLIC.has(relative)&&!relative.startsWith('assets/')){reply(404,'File not found.');return;}
   const file=path.resolve(ROOT,relative);if(!file.startsWith(ROOT+path.sep)){reply(403,'Access denied.');return;}
   const type=TYPES[path.extname(file).toLowerCase()];if(!type){reply(404,'File not found.');return;}
-  try{const data=await fs.readFile(file);res.writeHead(200,{'Content-Type':type,'Content-Length':data.length});res.end(req.method==='HEAD'?undefined:data);}catch{reply(404,'File not found.');}
+  try {
+    let data = await fs.readFile(file);
+    if (relative === 'index.html') {
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('Vary', 'Cookie');
+      // Cookie presence selects the placeholder only. /auth/me still validates the session.
+      const hasSession = /(?:^|;)\s*dr_session=[^;\s]/.test(req.headers.cookie || '');
+      const authPage = /\/(first-login|reset-password)\/?$/.test(pathname) ||
+        new URLSearchParams(req.url.split('?')[1]).has('activate');
+      if (hasSession && !authPage) {
+        data = Buffer.from(data.toString('utf8').replace(
+          'id="workspaceSkeleton"', 'id="workspaceSkeleton" class="loading-dashboard"'
+        ));
+      }
+    }
+    res.writeHead(200, {'Content-Type':type, 'Content-Length':data.length});
+    res.end(req.method === 'HEAD' ? undefined : data);
+  } catch { reply(404,'File not found.'); }
 }
 function createServer(options={}){const cloud=options.provider==='supabase'||options.filename===undefined&&process.env.HRMS_BACKEND==='supabase';const backend=cloud?createSupabaseProxy({...options,mailer:options.mailer||createMailer()}):createBackend(options);const server=http.createServer((req,res)=>handleRequest(req,res,backend).catch(()=>{if(!res.headersSent)res.writeHead(500);res.end('Server error');}));server.on('listening',()=>{if(options.runJobs===true||options.filename===undefined&&options.runJobs!==false)backend.startJobs();});server.on('close',()=>backend.close());return server;}
 function startServer() {
