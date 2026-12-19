@@ -19,7 +19,7 @@
   <link rel="stylesheet" href="admin-dashboard.css?v=20261219.6">
   <link rel="stylesheet" href="employee-accounts.css?v=1.0.0">
   <link rel="stylesheet" href="attendance-page.css?v=1.0.0">
-  <link rel="stylesheet" href="holiday-calendar.css?v=1">
+  <link rel="stylesheet" href="holiday-calendar.css?v=2">
 </head>
 
 <body class="auth-pending workspace-loading">
@@ -294,6 +294,11 @@
       <section class="content-view" id="attendance"></section>
       <section class="content-view" id="leave"></section>
       <section class="content-view" id="holidays" aria-label="Holiday Calendar">
+        <div id="hcAdmin" hidden>
+          <button type="button" class="secondary-button" id="hcDownload"><i data-lucide="download"></i>Download Excel</button>
+          <button type="button" class="secondary-button" id="hcUpload"><i data-lucide="upload"></i>Upload Excel</button>
+          <button type="button" class="primary-button" data-sb-action="holiday"><i data-lucide="plus"></i>Add holiday</button>
+        </div>
         <div class="hc-panel">
           <div class="hc-toolbar">
             <h2 id="hcMonth" aria-live="polite"></h2>
@@ -455,11 +460,12 @@
   <script src="employee-payroll.js?v=1.0.1"></script>
   <script src="attendance-policy-ui.js?v=1.1.0"></script>
   <script src="attendance-page.js?v=1.0.0"></script>
-  <script src="holiday-calendar.js?v=1"></script>
-  <script src="employee-import.js?v=20261219.5"></script>
+  <script src="holiday-calendar.js?v=2"></script>
+  <script src="employee-import.js?v=20261219.7"></script>
+  <script src="holiday-import.js?v=1"></script>
   <script src="local-backend-ui.js?v=20261219.7"></script>
   <script src="notifications-ui.js?v=20261219.5"></script>
-  <script src="supabase-ui.js?v=20261219.5"></script>
+  <script src="supabase-ui.js?v=20261219.7"></script>
 </body>
 
 </html>

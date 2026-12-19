@@ -1,3 +1,11 @@
+#hcAdmin:not([hidden]) {
+  display:flex; gap:10px; flex-wrap:wrap; justify-content:flex-end; margin-bottom:16px;
+}
+#hcAdmin button { min-height:40px; }
+#hcAdmin svg { width:17px; height:17px; }
+@media (max-width:600px) {
+  #hcAdmin button { flex:1 1 auto; font-size:13px; padding:9px; }
+}
 .hc-panel {
   background: var(--panel);
   border: 1px solid var(--line);

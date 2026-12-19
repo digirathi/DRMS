@@ -4,9 +4,10 @@
   const dayLabel = new Intl.DateTimeFormat('en-IN', {weekday:'short', day:'numeric', month:'short', timeZone:'UTC'});
   let month;
 
-  function render(step = 0) {
+  function render(step = 0, focusDate) {
     const today = EmployeeDomain.companyDate();
-    if (!step) month = new Date(today.slice(0, 7) + '-01T00:00:00Z');
+    page.querySelector('#hcAdmin').hidden = !(appState.backendUser && appState.role === 'Super Admin' && !appState.isMockBypass);
+    if (!step) month = new Date((focusDate || today).slice(0, 7) + '-01T00:00:00Z');
     else month.setUTCMonth(month.getUTCMonth() + step);
 
     const prefix = month.toISOString().slice(0, 8);
@@ -49,5 +50,5 @@
   page.querySelectorAll('[data-month]').forEach(button => {
     button.addEventListener('click', () => render(Number(button.dataset.month)));
   });
-  window.renderHolidayCalendar = render;
+  window.renderHolidayCalendar = date => render(0, date);
 })();

@@ -1,6 +1,24 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),http=require('node:http'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {createServer}=require('../server');
 const password='Disposable-test-account-123!';
+test('local holiday import validates the entire file and protects existing dates',async()=>{
+ const h=await harness();
+ try{
+  const sa=await setup(h),emp=await add(h,sa,'calendar@example.test');
+  const save=(actor,rows)=>actor.call('/api/v1/settings/holidays/import','POST',{rows,reason:'Calendar update'});
+  const list=async()=>(await sa.call('/api/v1/local/bootstrap')).body.holidays;
+  const first={name:'Company day',date:'2099-02-01'};
+  assert.equal((await save(emp.client,[first])).status,403);
+  assert.equal((await save(sa,[first,first])).status,400);
+  assert.equal((await list()).length,0);
+  assert.equal((await save(sa,[first])).body.count,1);
+  const [saved]=await list();
+  assert.equal((await save(sa,[{...saved,name:'New name'},{date:'2099-02-30',name:'Bad date'}])).status,400);
+  assert.equal((await list())[0].name,first.name);
+  assert.equal((await save(sa,[{...saved,name:'New name'},{date:'2099-03-01',name:'March day'}])).body.count,2);
+  assert.equal((await save(sa,[saved])).status,409);
+ } finally {await h.close();}
+});
 async function harness(filename=':memory:',options={}){
  const mailbox=[],mailer={ready:true,fail:false,publicOrigin:null,status(){return {configured:this.ready,sender:'test@example.test',websiteUrl:'https://hrms.company.test/',issues:[]};},async sendWelcome(v){mailbox.push(v);if(this.fail)throw Object.assign(new Error('SMTP test failure'),{code:'EAUTH'});return {messageId:'fixture'};}};
  const server=createServer({filename,mailer,...options});await new Promise(r=>server.listen(0,'127.0.0.1',r));const port=server.address().port;

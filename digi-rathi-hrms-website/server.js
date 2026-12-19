@@ -15,6 +15,7 @@ PUBLIC.add('employee-accounts.css');
 PUBLIC.add('attendance-page.js');
 PUBLIC.add('attendance-page.css');
 PUBLIC.add('holiday-calendar.js');
+PUBLIC.add('holiday-import.js');
 PUBLIC.add('holiday-calendar.css');
 async function handleRequest(req,res,backend) {
   res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Cache-Control','no-cache');

@@ -25,7 +25,7 @@ test('calendar highlights active dates, crosses years and handles leap days', ()
     }))
   };
   const context = {
-    window:{}, document:{getElementById:()=>page}, HRDomain:require('../domain'),
+    window:{}, appState:{role:'Employee',backendUser:{}}, document:{getElementById:()=>page}, HRDomain:require('../domain'),
     EmployeeDomain:{companyDate:()=> '2027-12-31'},
     leaveStore:{holidays:[
       {date:'2027-12-31',name:'Year end'},
@@ -35,6 +35,10 @@ test('calendar highlights active dates, crosses years and handles leap days', ()
   };
   vm.runInNewContext(app.slice(app.indexOf('function escapeHtml('),app.indexOf('function escapeAttr(')) + script, context);
   context.window.renderHolidayCalendar();
+  assert.equal(elements['#hcAdmin'].hidden,true);
+  context.appState.role='Super Admin';
+  context.window.renderHolidayCalendar();
+  assert.equal(elements['#hcAdmin'].hidden,false);
   const days = () => elements['#hcDays'].innerHTML;
   assert.match(days(), /aria-current="date">31/);
   assert.match(days(), /hc-holiday/);

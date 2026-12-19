@@ -73,7 +73,7 @@ function createSupabaseProxy({env=process.env,mailer,fetcher=fetch}={}){
    let body='',size=0;req.setEncoding?.('utf8');
    for await(const chunk of req){
     body+=chunk;size+=Buffer.byteLength(chunk);
-    if(size>(route==='/api/v1/employees/onboard'?11400000:route.startsWith('/api/v1/profile/image')?1500000:32768))return reply(413,{success:false,message:'Request too large.'});
+    if(size>(route==='/api/v1/settings/holidays/import'?262144:route==='/api/v1/employees/onboard'?11400000:route.startsWith('/api/v1/profile/image')?1500000:32768))return reply(413,{success:false,message:'Request too large.'});
    }
    if(hosted&&!visitor&&route==='/api/v1/attendance/office'&&req.method==='PUT'){
     let settings;

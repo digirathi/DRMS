@@ -307,7 +307,7 @@ function createCloudBackend({
     let text = '';
     for await (const chunk of req) {
       text += chunk;
-      check(Buffer.byteLength(text) <= (req.url==='/api/v1/employees/onboard'?11400000:req.url.startsWith('/api/v1/profile/image') ? 1500000 : 32768), 'Request too large.', 413);
+      check(Buffer.byteLength(text) <= (req.url==='/api/v1/settings/holidays/import'?262144:req.url==='/api/v1/employees/onboard'?11400000:req.url.startsWith('/api/v1/profile/image') ? 1500000 : 32768), 'Request too large.', 413);
     }
     try {
       return JSON.parse(text || '{}');

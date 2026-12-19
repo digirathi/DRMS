@@ -1,4 +1,5 @@
 'use strict';
+const {holidayChanges}=require('./supabase/functions/hrms-api/holiday-import.mjs');
 const {teamPlanning,calendarFields}=require('./supabase/functions/hrms-api/team-planning.mjs');
 /* Local, same-origin attendance service. No sample employees are imported. */
 const {DatabaseSync}=require('node:sqlite');
@@ -74,7 +75,7 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
   const mayManage=(actor,target)=>check(target&&D.canAdminister(actor.role,actor.id,{id:target.id,role:target.role}),'Only Super Admin can manage administrator records. You cannot review your own correction.',403);
   function startSession(res,actor,req){const t=token(),pending=me(actor).mustChangePassword,seconds=pending?900:28800;run('DELETE FROM sessions WHERE expires<=?',now());run('INSERT INTO sessions VALUES(?,?,?,?)',hash(t),actor.id,token(),now()+seconds*1000);const publicUrl=mailer.publicOrigin?new URL(mailer.publicOrigin):null,secure=req?.socket.encrypted||publicUrl?.protocol==='https:'&&req?.headers.host===publicUrl.host;res.setHeader('Set-Cookie',`dr_session=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}${secure?'; Secure':''}`);return me(actor);}
   function values(v){const name=String(v.name||'').trim(),email=String(v.email||'').trim().toLowerCase(),shift=String(v.shift||'09:00 AM - 06:00 PM').trim(),role=v.role||'EMPLOYEE',gross=Number(v.monthlyGross||0);check(name.length>=2&&name.length<=100,'Enter a name with 2–100 characters.');check(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)&&email.length<=254,'Enter a valid email.');check(['HR_ADMIN','TEAM_LEAD','EMPLOYEE'].includes(role),'Choose HR, Team Lead or Employee access.');const times=shift.match(/\d{1,2}:\d{2}(?:\s*[AP]M)?/gi);check(times?.length===2&&times.every(x=>P.time(x)!==null)&&P.time(times[0])!==P.time(times[1]),'Enter a valid shift, for example 09:00 AM - 06:00 PM.');check(Number.isFinite(gross)&&gross>=0&&gross<=10000000,'Enter a valid monthly gross salary.');return {name,email,shift,role,gross,department:String(v.department||'General').trim().slice(0,100),designation:String(v.designation||'Employee').trim().slice(0,100)};}
-  async function body(req){check((req.headers['content-type']||'').split(';')[0]==='application/json','Send JSON data.',415);let text='',size=0;req.setEncoding('utf8');for await(const chunk of req){size+=Buffer.byteLength(chunk);text+=chunk;check(size<=(req.url==='/api/v1/employees/onboard'?11400000:req.url==='/api/v1/profile/image'?1500000:32768),'Request too large.',413);}try{return JSON.parse(text||'{}');}catch{error(400,'Invalid JSON.');}}
+  async function body(req){check((req.headers['content-type']||'').split(';')[0]==='application/json','Send JSON data.',415);let text='',size=0;req.setEncoding('utf8');for await(const chunk of req){size+=Buffer.byteLength(chunk);text+=chunk;check(size<=(req.url==='/api/v1/settings/holidays/import'?262144:req.url==='/api/v1/employees/onboard'?11400000:req.url==='/api/v1/profile/image'?1500000:32768),'Request too large.',413);}try{return JSON.parse(text||'{}');}catch{error(400,'Invalid JSON.');}}
   async function handle(req,res){
     const url=new URL(req.url,'http://local'),route=url.pathname,method=req.method,ip=String(req.socket.remoteAddress||'').replace(/^::ffff:/,'');
     const reply=(code,data)=>{res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
@@ -343,6 +344,21 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
       audit(a.id,'WEEKEND_SCHEDULE_CHANGED','company',{...rule,reason});
     });
     return reply(200,{success:true});
+  }
+  if(route==='/api/v1/settings/holidays/import' && method==='POST'){
+    check(a.role==='SUPER_ADMIN','Only Super Admin can import holidays.',403);
+    const v=await body(req), reason=D.reason(v.reason);
+    const count=tx(()=>{
+      const changes=holidayChanges(v.rows,holidays(),date(),check,D.isoDate);
+      for(const {date:day,name,old} of changes){
+        const id=old?.id || crypto.randomUUID();
+        if(old) run('UPDATE holidays SET name=?,version=version+1 WHERE id=?',name,id);
+        else run('INSERT INTO holidays(id,date,name) VALUES(?,?,?)',id,day,name);
+        audit(a.id,old?'HOLIDAY_UPDATED':'HOLIDAY_CREATED',id,{date:day,name,previousName:old?.name,reason,source:'Excel'});
+      }
+      return changes.length;
+    });
+    return reply(200,{success:true,count});
   }
   const holiday=route.match(/^\/api\/v1\/settings\/holidays(?:\/([^/]+))?$/);
   if(holiday&&(!holiday[1]&&method==='POST'||holiday[1]&&['PUT','DELETE'].includes(method))){

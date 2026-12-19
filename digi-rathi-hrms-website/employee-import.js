@@ -89,6 +89,7 @@
     return loading;
   }
 
+  root.loadExcelLibrary=library;
   root.openEmployeeImport=function({actor,status,reload,deliveryLabel}){
     const U=HRWorkspaceUI,e=escapeHtml;
     const modal=document.getElementById('moduleDialog');

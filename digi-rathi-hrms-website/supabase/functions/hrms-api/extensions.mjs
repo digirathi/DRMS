@@ -1,5 +1,6 @@
 import {Buffer} from 'node:buffer';
 import crypto from 'node:crypto';
+import {holidayChanges} from './holiday-import.mjs';
 import D from './domain.mjs';
 import P from './attendance-policy.mjs';
 export function createExtensions({db,now,check,tx,audit,person,nativeAuth}){
@@ -26,6 +27,22 @@ export function createExtensions({db,now,check,tx,audit,person,nativeAuth}){
       await audit(a.id,'WEEKEND_SCHEDULE_CHANGED','company',{...rule,reason});
     });
     reply(200,{success:true});return true;
+  }
+  if(route==='/api/v1/settings/holidays/import' && method==='POST'){
+    sa(a);
+    const v=await body(), reason=D.reason(v.reason);
+    const count=await tx(async()=>{
+      const changes=holidayChanges(v.rows,await all('SELECT * FROM holidays'),today(),check,D.isoDate);
+      for(const {date,name,old} of changes){
+        const id=old?.id || crypto.randomUUID();
+        if(old) await run('UPDATE holidays SET name=?,version=version+1 WHERE id=?',name,id);
+        else await run('INSERT INTO holidays(id,date,name) VALUES(?,?,?)',id,date,name);
+        await audit(a.id,old?'HOLIDAY_UPDATED':'HOLIDAY_CREATED',id,{date,name,previousName:old?.name,reason,source:'Excel'});
+      }
+      return changes.length;
+    });
+    reply(200,{success:true,count});
+    return true;
   }
   const holiday=route.match(/^\/api\/v1\/settings\/holidays(?:\/([^/]+))?$/);
   if(holiday&&(!holiday[1]&&method==='POST'||holiday[1]&&['PUT','DELETE'].includes(method))){
