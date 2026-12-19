@@ -2,6 +2,7 @@
 (() => {
   'use strict';
   const D=HRDomain,E=EmployeeDomain,P=AttendancePolicy,U=HRWorkspaceUI,e=escapeHtml;
+  let shiftRecord=null;
   let data=null,busy=false,attendanceDestination=null,payMonth=Number(E.companyDate().slice(5,7)),payYear=Number(E.companyDate().slice(0,4)),preview=null;
   const live=()=>!!appState.backendUser&&!appState.isMockBypass,admin=()=>['Super Admin','HR Admin'].includes(appState.role),me=()=>currentUser(),person=()=>employees.find(x=>x.id===me().id);
   const button=(text,action,primary=false,id='',icon='')=>`<button type="button" class="${primary?'primary':'secondary'}-button" data-local-action="${action}" data-id="${e(id)}" ${busy?'disabled':''}>${icon?U.icon(icon):''}${e(text)}</button>`;
@@ -20,11 +21,28 @@
     appState.attendanceHistory=data.records;appState.attendanceLatePolicy=data.policy;appState.officeSettings=data.office;appState.weekendSchedules=data.weekendSchedules;
     // Never carry sample leave, notifications or company values into a real session.
     leaveStore.requests=data.hr?.requests||[];leaveStore.leaveTypes=data.hr?.leaveTypes||[];leaveStore.holidays=data.extra?.holidays||data.holidays||[];leaveStore.balances=data.hr?.balances||[];notifications.splice(0,notifications.length);appState.companySettings=null;appState.departments=[];
-    applyAttendanceState(await apiRequest('/api/v1/attendance/today'));preview=null;
+    shiftRecord=await apiRequest('/api/v1/attendance/today');applyAttendanceState(shiftRecord);preview=null;
   }
   async function run(fn){if(busy)return;busy=true;try{await fn();}catch(err){showToast(err.message,'danger');const box=document.getElementById('lbStatus');if(box)box.textContent=err.message;}finally{busy=false;if(live())renderAll();}}
-  function clockCard(){const p=person(),r={date:appState.attendanceDate,checkInAt:appState.clockInTime,checkOutAt:appState.clockOutTime,mode:appState.wfh?'WFH':'OFFICE'},s=E.attendance(r,{shiftValue:p?.shift,fullLeave:data?.hr?.absences.some(x=>x.employee_id===me().id&&x.date===E.companyDate())}),enabled=action=>!busy&&(action==='in'?s.canIn:s.canOut),b=(text,action,on,primary,ico)=>button(text,action,primary,'',ico).replace('<button ',`<button ${on?'':'disabled '} `);
-    return `<section class="ew-card ew-clock" aria-label="My attendance"><header class="ew-clock-head"><div><span class="ew-eyebrow">My attendance · ${e(p?.name||me().name)}</span><h3>${e(p?.shift||'Shift not assigned')}</h3></div></header><div class="ew-time" id="lbDuration">${s.timer}</div><p class="ew-clock-caption">${s.state==='ACTIVE'?'Shift in progress':s.state==='COMPLETE'?'Shift completed':s.state==='MISSING_OUT'?'Missing clock-out · request a correction':s.state==='LEAVE'?'On approved full-day leave':'Ready for your workday'}</p><div class="ew-punches"><div><span>Clock-in</span><strong>${E.companyTime(r.checkInAt)}</strong></div><div><span>Clock-out</span><strong>${E.companyTime(r.checkOutAt)}</strong></div></div><div class="module-actions">${b('Clock in · WFO','in-office',enabled('in'),true,'building-2')}${b('Clock in · WFH','in-wfh',enabled('in'),false,'house')}${b('Clock out','out',enabled('out'),s.canOut,'log-out')}${button('Request correction','correction',false,'','square-pen')}</div><p class="ew-footnote">Company time · India. WFO requires the configured office checks. Punch times come from the server.</p><p id="lbStatus" class="lb-error" role="status"></p></section>`;
+  function breakTime(){
+    const total=(shiftRecord?.breaks||[]).reduce((sum,b)=>sum+Math.max(0,(b.end?Date.parse(b.end):Date.now())-Date.parse(b.start)),0);
+    return D.clock(Math.floor(total/60000))+':'+String(Math.floor(total/1000)%60).padStart(2,'0');
+  }
+  async function changeBreak(action){
+    const shift=shiftRecord;
+    if(!shift?.id||shift.employeeId!==me().id)return;
+    try{
+      const saved=await apiRequest('/api/v1/attendance/break',{method:'POST',body:JSON.stringify({shiftId:shift.id,count:shift.breaks?.length||0,action})});
+      if(me().id!==saved.employeeId)return;
+      shiftRecord=saved;
+      showToast(action==='IN'?'Break started.':'Break ended.');
+    }catch(error){await reload();throw error;}
+  }
+  function clockCard(){
+    const breaks=shiftRecord?.employeeId===me().id?shiftRecord.breaks||[]:[];
+    const last=breaks.at(-1),onBreak=last&&!last.end&&!appState.clockOutTime;
+    const p=person(),r={date:appState.attendanceDate,checkInAt:appState.clockInTime,checkOutAt:appState.clockOutTime,mode:appState.wfh?'WFH':'OFFICE'},s=E.attendance(r,{shiftValue:p?.shift,fullLeave:data?.hr?.absences.some(x=>x.employee_id===me().id&&x.date===E.companyDate())}),enabled=action=>!busy&&(action==='in'?s.canIn:s.canOut),b=(text,action,on,primary,ico)=>button(text,action,primary,'',ico).replace('<button ',`<button ${on?'':'disabled '} `);
+    return `<section class="ew-card ew-clock" aria-label="My attendance"><header class="ew-clock-head"><div><span class="ew-eyebrow">My attendance · ${e(p?.name||me().name)}</span><h3>${e(p?.shift||'Shift not assigned')}</h3></div></header><div class="ew-time" id="lbDuration">${s.timer}</div><p class="ew-clock-caption">${s.state==='ACTIVE'?(onBreak?'On break since '+E.companyTime(last.start):'Shift in progress'):s.state==='COMPLETE'?'Shift completed':s.state==='MISSING_OUT'?'Missing clock-out · request a correction':s.state==='LEAVE'?'On approved full-day leave':'Ready for your workday'}</p>${breaks.length?'<p class="ew-clock-caption">Total break time · <strong id="lbBreakTime">'+breakTime()+'</strong></p>':''}<div class="ew-punches"><div><span>Clock-in</span><strong>${E.companyTime(r.checkInAt)}</strong></div><div><span>Clock-out</span><strong>${E.companyTime(r.checkOutAt)}</strong></div></div><div class="module-actions">${b('Clock in · WFO','in-office',enabled('in'),true,'building-2')}${b('Clock in · WFH','in-wfh',enabled('in'),false,'house')}${s.canOut?b(onBreak?'Break Out':'Break In',onBreak?'break-out':'break-in',enabled('out'),onBreak,onBreak?'play':'coffee'):''}${b('Clock out','out',enabled('out'),s.canOut&&!onBreak,'log-out')}${button('Request correction','correction',false,'','square-pen')}</div><p class="ew-footnote">Company time · India. WFO requires the configured office checks. Punch times come from the server.</p><p id="lbStatus" class="lb-error" role="status"></p></section>`;
   }
   function companyOverview({awaitingLeave,awaitingCorrections,pendingBank,drafts}){
     const now=Date.now(),today=E.companyDate(now),active=employees.filter(p=>p.status==='Active');
@@ -507,7 +525,7 @@
     }catch{
       location.reload();
     }},'Save login details');addPasswordEyes(document.getElementById('moduleDialog'));}
-  const actions={'onboarding-record':viewOnboarding,credentials,'open-leave':()=>setView('leave'),'open-payroll':()=>setView('payroll'),'edit-employee':editEmployee,offboard:id=>accountAccess(id,'OFFBOARD'),reactivate:id=>accountAccess(id,'REACTIVATE'),'independent-reviewer':chooseReviewer,refresh:async()=>{await reload();showToast('Records refreshed.');},'in-office':()=>punch('OFFICE'),'in-wfh':()=>punch('WFH'),out:()=>punch('OUT'),correction,review,onboard,invite:async id=>{const r=await apiRequest('/api/v1/employees/'+id+'/welcome-email',{method:'POST',body:'{}',signal:AbortSignal.timeout(30000)});await reload();emailResult(r.emailDelivery,employees.find(p=>p.id===id));},'attendance-settings':()=>{attendanceDestination='policy';setView('attendance');},attendance:()=>{attendanceDestination='records';setView('attendance');},employees:()=>setView('employees'),logout:async()=>{await apiRequest('/api/v1/auth/logout',{method:'POST',body:'{}'});location.reload();}};
+  const actions={'onboarding-record':viewOnboarding,credentials,'open-leave':()=>setView('leave'),'open-payroll':()=>setView('payroll'),'edit-employee':editEmployee,offboard:id=>accountAccess(id,'OFFBOARD'),reactivate:id=>accountAccess(id,'REACTIVATE'),'independent-reviewer':chooseReviewer,refresh:async()=>{await reload();showToast('Records refreshed.');},'in-office':()=>punch('OFFICE'),'in-wfh':()=>punch('WFH'),out:()=>punch('OUT'),'break-in':()=>changeBreak('IN'),'break-out':()=>changeBreak('OUT'),correction,review,onboard,invite:async id=>{const r=await apiRequest('/api/v1/employees/'+id+'/welcome-email',{method:'POST',body:'{}',signal:AbortSignal.timeout(30000)});await reload();emailResult(r.emailDelivery,employees.find(p=>p.id===id));},'attendance-settings':()=>{attendanceDestination='policy';setView('attendance');},attendance:()=>{attendanceDestination='records';setView('attendance');},employees:()=>setView('employees'),logout:async()=>{await apiRequest('/api/v1/auth/logout',{method:'POST',body:'{}'});location.reload();}};
   document.addEventListener('click',event=>{const b=event.target.closest('[data-local-action]');if(!b)return;run(()=>actions[b.dataset.localAction]?.(b.dataset.id));});
   document.addEventListener('submit',event=>{if(event.target.id!=='lbPayrollPreview')return;event.preventDefault();const v=Object.fromEntries(new FormData(event.target));payMonth=Number(v.month);payYear=Number(v.year);run(payrollPreview);});
   for(const [name,renderer] of Object.entries({renderDashboard:dashboard,renderAttendance:attendance,renderEmployees:accounts,renderPayroll:payroll,renderPayrollSuite:payroll,renderSettings:settings})){const original=window[name];window[name]=function(...args){return live()?renderer():original?.apply(this,args);};}
@@ -529,6 +547,6 @@
   }
   window.connectBackend=async()=>{if(isResetPasswordRoute()){showResetPassword();document.body.classList.remove('auth-pending');return;}const activation=new URLSearchParams(location.search).get('activate');if(activation){document.body.classList.remove('auth-pending');setupForm(activation);return;}try{const setup=await apiRequest('/api/v1/setup',{silentAuth:true});appState.backendProvider=setup.provider||'LOCAL';if(setup.required){showLogin('Create the first Super Admin account.');setupForm();return;}await hydrateAuthenticatedApp(await apiRequest('/api/v1/auth/me',{silentAuth:true}));}catch(err){showLogin(err.message==='Please login again.'?(document.getElementById('loginForm').dataset.firstLogin?'Temporary passwords expire after 24 hours. Ask HR to resend yours if it expired.':'Sign in with your employee account.'):err.message);}};
   window.LocalHRMS={data,reload,onboard:()=>run(onboard)};
-  setInterval(()=>{if(!live())return;const duration=document.getElementById('lbDuration');if(duration)duration.textContent=E.attendance({date:appState.attendanceDate,checkInAt:appState.clockInTime,checkOutAt:appState.clockOutTime},{shiftValue:person()?.shift}).timer;},1000);
+  setInterval(()=>{if(!live())return;const timer=document.getElementById('lbBreakTime');if(timer)timer.textContent=breakTime();const duration=document.getElementById('lbDuration');if(duration)duration.textContent=E.attendance({date:appState.attendanceDate,checkInAt:appState.clockInTime,checkOutAt:appState.clockOutTime},{shiftValue:person()?.shift}).timer;},1000);
 })();
 

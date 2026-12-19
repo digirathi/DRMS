@@ -85,3 +85,21 @@ test('Settings calendar saves holidays and replaces weekend rules without losing
   ]);
  }finally{await h.close();}
 });
+
+test('local clock card can reload and end an active break',async()=>{
+ const h=await harness();
+ try{
+  const sa=await setup(h),{client}=await add(h,sa,'break@example.test');
+  const shift=await client.call('/api/v1/attendance/clock-in','POST',{mode:'WFH'});
+  assert.equal(shift.status,201);
+  const shiftId=shift.body.id;
+  const start=await client.call('/api/v1/attendance/break','POST',{shiftId,count:0,action:'IN'});
+  assert.equal(start.status,200);
+  const today=await client.call('/api/v1/attendance/today');
+  assert.equal(today.body.breaks[0].end,null);
+  assert.deepEqual(today.body.breaks,start.body.breaks);
+  const end=await client.call('/api/v1/attendance/break','POST',{shiftId,count:1,action:'OUT'});
+  assert.ok(end.body.breaks[0].end);
+  assert.equal(end.body.status,'CLOCKED_IN');
+ }finally{await h.close();}
+});

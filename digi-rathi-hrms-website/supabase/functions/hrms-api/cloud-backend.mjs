@@ -110,7 +110,7 @@ function createCloudBackend({
     id: r.id,
     employeeId: r.employee_id,
     date: r.date,
-    checkInAt: r.check_in,
+    checkInAt: r.check_in,breaks:JSON.parse(r.breaks||'[]'),
     checkOutAt: r.check_out,
     clockIn: new Intl.DateTimeFormat('en-GB', {
       timeZone: 'Asia/Kolkata',
@@ -684,13 +684,35 @@ function createCloudBackend({
         });
         return reply(201, result);
       }
+      if(route==='/api/v1/attendance/break'&&method==='POST'){
+        const v=await body(req);
+        const result=await tx(async ()=>{
+          const r=await get('SELECT * FROM attendance WHERE employee_id=? AND check_out IS NULL',a.id);
+          check(r&&r.id===v.shiftId,'Refresh attendance to select your active shift.',409);
+          const at=now(),breaks=JSON.parse(r.breaks),last=breaks.at(-1);
+          check(at>=Date.parse(r.check_in)&&at-Date.parse(r.check_in)<=86400000,'This shift requires an attendance correction.',409);
+          const active=last&&!last.end;
+          check(v.count===breaks.length&&v.action===(active?'OUT':'IN'),'Break status changed. Refresh attendance.',409);
+          const stamp=new Date(at).toISOString();
+          if(active)last.end=stamp;
+          else breaks.push({start:stamp,end:null});
+          const changed=await run('UPDATE attendance SET breaks=? WHERE id=? AND check_out IS NULL AND breaks=?',JSON.stringify(breaks),r.id,r.breaks);
+          check(changed.changes===1,'Refresh attendance before recording a break.',409);
+          await audit(a.id,'BREAK_'+v.action,r.id,{number:breaks.length});
+          return record(await get('SELECT * FROM attendance WHERE id=?',r.id));
+        });
+        return reply(200,result);
+      }
       if (route === '/api/v1/attendance/clock-out' && method === 'POST') {
         await body(req);
         const result = await tx(async () => {
           const r = await get('SELECT * FROM attendance WHERE employee_id=? AND check_out IS NULL', a.id);
           check(r, 'There is no active shift to clock out.', 409);
           check(now() - Date.parse(r.check_in) <= 86400000, 'This shift is older than 24 hours. Request an attendance correction.', 409);
-          await run('UPDATE attendance SET check_out=?,version=version+1 WHERE id=? AND check_out IS NULL', new Date(now()).toISOString(), r.id);
+          const end=new Date(now()).toISOString(),breaks=JSON.parse(r.breaks),last=breaks.at(-1);
+          if(last&&!last.end)last.end=end;
+          const saved=await run('UPDATE attendance SET check_out=?,breaks=?,version=version+1 WHERE id=? AND check_out IS NULL AND breaks=?',end,JSON.stringify(breaks),r.id,r.breaks);
+          check(saved.changes===1,'Attendance changed. Refresh and try again.',409);
           await audit(a.id, 'CLOCK_OUT', r.id, {});
           return record(await get('SELECT * FROM attendance WHERE id=?', r.id));
         });

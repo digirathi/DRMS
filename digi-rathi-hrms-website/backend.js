@@ -29,6 +29,7 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
     CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit BEGIN SELECT RAISE(ABORT,'Audit records are immutable'); END;`);
   const get=(sql,...v)=>db.prepare(sql).get(...v),all=(sql,...v)=>db.prepare(sql).all(...v),run=(sql,...v)=>db.prepare(sql).run(...v);
   db.exec('CREATE TABLE IF NOT EXISTS employee_onboarding(employee_id TEXT PRIMARY KEY REFERENCES employees(id),record TEXT NOT NULL)');
+  if(!db.prepare("PRAGMA table_info(attendance)").all().some(c=>c.name==='breaks'))db.exec("ALTER TABLE attendance ADD COLUMN breaks TEXT NOT NULL DEFAULT '[]'");
   const employeeColumns=all('PRAGMA table_info(employees)').map(r=>r.name);
   for(const [name,definition] of [['phone',"TEXT NOT NULL DEFAULT ''"],['auth_login_email','TEXT'],['probation_until','TEXT'],['notice_start','TEXT'],['notice_end','TEXT'],['independent_reviewer_id','TEXT']])if(!employeeColumns.includes(name))db.exec('ALTER TABLE employees ADD COLUMN '+name+' '+definition);
   const columns=all('PRAGMA table_info(accounts)').map(r=>r.name);
@@ -44,7 +45,7 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
   const safeEmployee=(r,actor)=>{const p=employee(r);if(r.independent_reviewer_id===actor.id||r.id===actor.id)p.independentReviewerId=r.independent_reviewer_id||null;if(actor.role==='EMPLOYEE'&&actor.id!==r.id)delete p.monthlyGross;return p;};
   const permissions=r=>['ATTENDANCE_READ_SELF','ATTENDANCE_CLOCK','LEAVE_APPLY',...(r==='EMPLOYEE'?[]:['EMPLOYEE_READ','ATTENDANCE_READ_ALL','PAYROLL_READ','REPORT_EXPORT']),...(r==='SUPER_ADMIN'?['SETTINGS_UPDATE','EMPLOYEE_CREATE']:[])];
   const me=r=>{const pending=!!get('SELECT must_change_password FROM accounts WHERE employee_id=?',r.id)?.must_change_password;return {userId:r.id,employeeId:r.id,employeeCode:r.id,displayName:r.name,email:r.email,roles:[r.role],permissions:pending?[]:permissions(r.role),mustChangePassword:pending,loginId:get('SELECT login_id FROM accounts WHERE employee_id=?',r.id)?.login_id||null};};
-  const record=r=>r?{id:r.id,employeeId:r.employee_id,date:r.date,checkInAt:r.check_in,checkOutAt:r.check_out,clockIn:new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(Date.parse(r.check_in)),clockOut:r.check_out?new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(Date.parse(r.check_out)):'',mode:r.mode,workMode:r.mode,verification:r.verification,shift:r.shift,status:r.check_out?'COMPLETED':'CLOCKED_IN',version:r.version}:null;
+  const record=r=>r?{id:r.id,employeeId:r.employee_id,date:r.date,checkInAt:r.check_in,breaks:JSON.parse(r.breaks||'[]'),checkOutAt:r.check_out,clockIn:new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(Date.parse(r.check_in)),clockOut:r.check_out?new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(Date.parse(r.check_out)):'',mode:r.mode,workMode:r.mode,verification:r.verification,shift:r.shift,status:r.check_out?'COMPLETED':'CLOCKED_IN',version:r.version}:null;
   const notifications=createNotifications({db,mailer,now});
   const holidays=()=>all('SELECT * FROM holidays ORDER BY date');
   const hr=createHR({db,now,check,tx,audit,notifications,policyAt,weekend,record,holidays});
@@ -263,8 +264,30 @@ function createBackend({filename=path.join(__dirname,'data','hrms.sqlite'),now=(
       if(route==='/api/v1/attendance/clock-in'&&method==='POST'){
         const v=await body(req);check(['OFFICE','WFH'].includes(v.mode),'Choose WFO or WFH.');const verification=v.mode==='WFH'?'NOT_REQUIRED':P.verifyOffice(office(),v.position,ip,now());const result=tx(()=>{check(!hr.fullLeave(a.id,date()),'You are on approved full-day leave. Request cancellation before clocking in.',409);check(!get('SELECT id FROM attendance WHERE employee_id=? AND (date=? OR check_out IS NULL)',a.id,date()),'A shift is already recorded or still open. Request a correction if needed.',409);const id=crypto.randomUUID();run('INSERT INTO attendance(id,employee_id,date,check_in,mode,verification,shift) VALUES(?,?,?,?,?,?,?)',id,a.id,date(),new Date(now()).toISOString(),v.mode,verification,a.shift);audit(a.id,'CLOCK_IN',id,{mode:v.mode,verification});return record(get('SELECT * FROM attendance WHERE id=?',id));});return reply(201,result);
       }
+      if(route==='/api/v1/attendance/break'&&method==='POST'){
+        const v=await body(req);
+        const result=tx(()=>{
+          const r=get('SELECT * FROM attendance WHERE employee_id=? AND check_out IS NULL',a.id);
+          check(r&&r.id===v.shiftId,'Refresh attendance to select your active shift.',409);
+          const at=now(),breaks=JSON.parse(r.breaks),last=breaks.at(-1);
+          check(at>=Date.parse(r.check_in)&&at-Date.parse(r.check_in)<=86400000,'This shift requires an attendance correction.',409);
+          const active=last&&!last.end;
+          check(v.count===breaks.length&&v.action===(active?'OUT':'IN'),'Break status changed. Refresh attendance.',409);
+          const stamp=new Date(at).toISOString();
+          if(active)last.end=stamp;
+          else breaks.push({start:stamp,end:null});
+          const changed=run('UPDATE attendance SET breaks=? WHERE id=? AND check_out IS NULL AND breaks=?',JSON.stringify(breaks),r.id,r.breaks);
+          check(changed.changes===1,'Refresh attendance before recording a break.',409);
+          audit(a.id,'BREAK_'+v.action,r.id,{number:breaks.length});
+          return record(get('SELECT * FROM attendance WHERE id=?',r.id));
+        });
+        return reply(200,result);
+      }
       if(route==='/api/v1/attendance/clock-out'&&method==='POST'){
-        await body(req);const result=tx(()=>{const r=get('SELECT * FROM attendance WHERE employee_id=? AND check_out IS NULL',a.id);check(r,'There is no active shift to clock out.',409);check(now()-Date.parse(r.check_in)<=86400000,'This shift is older than 24 hours. Request an attendance correction.',409);run('UPDATE attendance SET check_out=?,version=version+1 WHERE id=? AND check_out IS NULL',new Date(now()).toISOString(),r.id);audit(a.id,'CLOCK_OUT',r.id,{});return record(get('SELECT * FROM attendance WHERE id=?',r.id));});return reply(200,result);
+        await body(req);const result=tx(()=>{const r=get('SELECT * FROM attendance WHERE employee_id=? AND check_out IS NULL',a.id);check(r,'There is no active shift to clock out.',409);check(now()-Date.parse(r.check_in)<=86400000,'This shift is older than 24 hours. Request an attendance correction.',409);const end=new Date(now()).toISOString(),breaks=JSON.parse(r.breaks),last=breaks.at(-1);
+          if(last&&!last.end)last.end=end;
+          const saved=run('UPDATE attendance SET check_out=?,breaks=?,version=version+1 WHERE id=? AND check_out IS NULL AND breaks=?',end,JSON.stringify(breaks),r.id,r.breaks);
+          check(saved.changes===1,'Attendance changed. Refresh and try again.',409);audit(a.id,'CLOCK_OUT',r.id,{});return record(get('SELECT * FROM attendance WHERE id=?',r.id));});return reply(200,result);
       }
       if(route==='/api/v1/attendance/corrections'&&method==='POST'){
         const v=await body(req),p=D.correction(v,{now:now(),shift:a.shift}),reason=D.reason(v.reason),id=crypto.randomUUID();tx(()=>{check(!get("SELECT id FROM corrections WHERE employee_id=? AND date=? AND status='PENDING_REVIEW'",a.id,p.date),'A correction is already awaiting review for this day.',409);const r=get('SELECT * FROM attendance WHERE employee_id=? AND date=?',a.id,p.date),original=record(r)||{};run('INSERT INTO corrections(id,employee_id,date,record_version,original,proposed,reason,created_at) VALUES(?,?,?,?,?,?,?,?)',id,a.id,p.date,r?.version||0,JSON.stringify(original),JSON.stringify(p),reason,new Date(now()).toISOString());audit(a.id,'CORRECTION_REQUESTED',id,{date:p.date,reason});});return reply(201,{id,status:'PENDING_REVIEW'});
