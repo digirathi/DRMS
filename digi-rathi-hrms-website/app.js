@@ -205,6 +205,7 @@ const pageTitles = {
   attendance: "Attendance",
 
   leave: "Leave",
+  holidays: "Holiday Calendar",
 
   payroll: "Payroll",
 
@@ -295,7 +296,7 @@ function currentUser() {
 function canAccess(view) {
   if (view === "data") return Boolean(appState.backendUser && !appState.isMockBypass && appState.role === "Super Admin");
   if (["documents","performance"].includes(view)) return false;
-  if (["directory","settings"].includes(view)) return Boolean(appState.backendUser);
+  if (["directory","settings","holidays"].includes(view)) return Boolean(appState.backendUser);
   if (view==='payroll' && HRDomain.accessRole(appState.role)==='Employee') return Boolean(appState.backendUser);
 
   if (!appState.backendPermissions) return false;
@@ -1624,6 +1625,7 @@ function setView(view) {
   appState.activeView = view;
   if (view === "dashboard") renderDashboard();
   if (view === "data") window.renderEmployeeData();
+  if (view === "holidays") window.renderHolidayCalendar();
 
   document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === view));
 

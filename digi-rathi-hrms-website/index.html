@@ -19,6 +19,7 @@
   <link rel="stylesheet" href="admin-dashboard.css?v=20261218.1">
   <link rel="stylesheet" href="employee-accounts.css?v=1.0.0">
   <link rel="stylesheet" href="attendance-page.css?v=1.0.0">
+  <link rel="stylesheet" href="holiday-calendar.css?v=1">
 </head>
 
 <body class="auth-pending workspace-loading">
@@ -211,6 +212,10 @@
           <span class="icon"><i data-lucide="calendar-days"></i></span>
           <span>Leave</span>
         </button>
+        <button class="nav-item" data-view="holidays">
+          <span class="icon"><i data-lucide="calendar-heart"></i></span>
+          <span>Holiday Calendar</span>
+        </button>
         <button class="nav-item" data-view="payroll">
           <span class="icon"><i data-lucide="indian-rupee"></i></span>
           <span>Payroll</span>
@@ -288,6 +293,26 @@
       <section class="content-view" id="employees"></section>
       <section class="content-view" id="attendance"></section>
       <section class="content-view" id="leave"></section>
+      <section class="content-view" id="holidays" aria-label="Holiday Calendar">
+        <div class="hc-panel">
+          <div class="hc-toolbar">
+            <h2 id="hcMonth" aria-live="polite"></h2>
+            <div class="hc-controls">
+              <button type="button" data-month="0">Today</button>
+              <button type="button" data-month="-1" aria-label="Previous month"><i data-lucide="chevron-left"></i></button>
+              <button type="button" data-month="1" aria-label="Next month"><i data-lucide="chevron-right"></i></button>
+            </div>
+          </div>
+          <table aria-labelledby="hcMonth">
+            <thead><tr><th>Sun</th><th>Mon</th><th>Tue</th><th>Wed</th><th>Thu</th><th>Fri</th><th>Sat</th></tr></thead>
+            <tbody id="hcDays"></tbody>
+          </table>
+          <div class="hc-summary">
+            <h3>Holidays this month</h3>
+            <div id="hcList"></div>
+          </div>
+        </div>
+      </section>
       <section class="content-view" id="payroll"></section>
       <section class="content-view" id="assets"></section>
       <section class="content-view" id="tickets"></section>
@@ -414,7 +439,7 @@
   </script>
   <script src="attendance-policy.js?v=1.0.0"></script>
   <script src="domain.js?v=20261219.2"></script>
-  <script src="app.js?v=20261219.4"></script>
+  <script src="app.js?v=20261219.6"></script>
   <script src="feature-search.js?v=1"></script>
   <script src="employee-data.js?v=1"></script>
   <script src="payroll.js?v=2.0.0"></script>
@@ -430,6 +455,7 @@
   <script src="employee-payroll.js?v=1.0.1"></script>
   <script src="attendance-policy-ui.js?v=1.1.0"></script>
   <script src="attendance-page.js?v=1.0.0"></script>
+  <script src="holiday-calendar.js?v=1"></script>
   <script src="employee-import.js?v=20261219.2"></script>
   <script src="local-backend-ui.js?v=20261219.4"></script>
   <script src="notifications-ui.js?v=1.4.0"></script>
